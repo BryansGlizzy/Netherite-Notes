@@ -20,6 +20,14 @@ Decide who may sign up: `REGISTRATION=open` (default), `invite` (admins generate
 ## 2. Run it
 
 ### Option A — systemd (bare metal / VM)
+
+**Automated (recommended):** creates `netherite-notes.service`, installs dependencies, builds the client, generates `.env` secrets on fresh installs, and verifies `/api/v1/health`. On subsequent runs it stops the service, backs up the database, pulls `git`, rebuilds, restarts, and re-checks health:
+
+```bash
+sudo ./scripts/install.sh
+```
+
+**Manual:**
 ```bash
 sudo mkdir -p /opt/netherite-notes && sudo chown $USER /opt/netherite-notes
 git clone <repo> /opt/netherite-notes && cd /opt/netherite-notes
@@ -30,7 +38,7 @@ sudo cp deploy/netherite.service /etc/systemd/system/ && sudo systemctl daemon-r
 sudo systemctl enable --now netherite
 npm run health
 ```
-The unit sandboxes the process (read-only system, writes only inside the app directory). Logs: `journalctl -u netherite -f`.
+The unit sandboxes the process (read-only system, writes only inside the app directory). Logs: `journalctl -u netherite-notes -f` (or `netherite` for manual installs).
 
 ### Option B — Docker
 ```bash
@@ -70,7 +78,7 @@ npm run db:backup                    # writes backups/obsidian-YYYYMMDD-HHMMSS.d
 
 ## 5. Updating
 
-See [UPGRADING.md](UPGRADING.md). In short: back up, check out the new tag, `npm ci`, `npm run build`, restart, `npm run health`.
+For `systemd` installs, run `sudo ./scripts/install.sh` (stops the service, backs up the database, runs `git pull`, reinstalls/rebuilds, restarts, and checks health). For manual or Docker upgrades, see [UPGRADING.md](UPGRADING.md).
 
 ## Hardening checklist
 

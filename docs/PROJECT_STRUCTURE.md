@@ -63,6 +63,7 @@ netherite-notes/
 │       └── localDb.ts             # Dexie (IndexedDB) schema: notes, groups, syncQueue
 ├── public/                        # Static assets copied to dist/: manifest + 192/512 px icons
 ├── scripts/
+│   ├── install.sh                 # All-in-one systemd installer/updater (backup, pull, build, health)
 │   ├── build-sw.js                # Workbox service worker (runs after vite build)
 │   ├── db-backup.js               # Online SQLite backup (npm run db:backup)
 │   ├── admin-create.js            # Create/prepare an admin account from the shell (npm run admin:create)

@@ -29,6 +29,16 @@ npm run admin:create -- --email you@example.com --username you
 
 For development with hot reload: `npm run dev` (binds to `127.0.0.1` only).
 
+### All-in-one systemd installer & updater
+
+To install onto a Linux host with `systemd` (`netherite-notes.service`), or safely update an existing install (stops the service, backs up SQLite, runs `git pull`, runs `npm ci` + `npm run build`, restarts, and verifies `/api/v1/health`):
+
+```bash
+sudo ./scripts/install.sh
+```
+
+Run `sudo ./scripts/install.sh --help` for `--dir`, `--user`, `--branch`, and `--skip-pull` options.
+
 ## Run with Docker
 
 A multi-platform image (`linux/amd64`, `linux/arm64`) is published on Docker Hub: [`futurelabz/netherite-notes`](https://hub.docker.com/r/futurelabz/netherite-notes).
