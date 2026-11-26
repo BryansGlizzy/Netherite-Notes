@@ -101,8 +101,8 @@ const TokenManagementModal: React.FC<{
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-obsidian-sidebar/90 backdrop-blur-2xl border border-obsidian-border/50 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
+    <div className="fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4">
+      <div className="bg-[#1a152b] border border-obsidian-border/60 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
         <div className="flex justify-between items-center p-4 border-b border-obsidian-border/50 bg-white/5">
           <div className="flex items-center gap-2">
             <Key className="w-5 h-5 text-obsidian-accent" />

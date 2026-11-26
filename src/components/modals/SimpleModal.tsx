@@ -24,8 +24,8 @@ const SimpleModal: React.FC<SimpleModalProps> = ({ isOpen, title, initialValue =
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-obsidian-sidebar/80 backdrop-blur-2xl border border-obsidian-border/50 rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden transform transition-all scale-100">
+    <div className="fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4">
+      <div className="bg-[#1a152b] border border-obsidian-border/60 rounded-2xl shadow-2xl w-full max-w-sm overflow-hidden">
         <div className="flex justify-between items-center p-4 border-b border-obsidian-border/50 bg-white/5">
             <h3 className="text-lg font-bold text-white shadow-sm">{title}</h3>
             <button onClick={onClose} className="text-gray-400 hover:text-white transition-colors"><X className="w-5 h-5" /></button>

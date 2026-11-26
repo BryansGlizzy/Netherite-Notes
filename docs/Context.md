@@ -9,7 +9,7 @@ Netherite Notes is a self-hosted, multi-user, vault-based note-taking web app: p
 - **Share codes** are separate from vault ids, random, and can be rotated or switched off by the owner. Export a vault to JSON and import it as a new vault.
 
 ### Notes
-- **Live-preview block editor**: markdown renders in place; the focused block becomes raw text. Split/merge blocks with configurable keys (default `Enter` / `Shift+Enter`), toggle GFM checkboxes in the preview, or switch to a plain raw view.
+- **Unified live-preview markdown editor**: single-body ProseMirror/Tiptap editor with dynamic in-place formatting (`#` headings, `-` / `*` / `1.` lists, `- [ ]` interactive task lists, blockquotes, fenced code blocks, tables, inline formatting — triggered on both `Enter` and `Shift+Enter`, plus smart Markdown paste), `[[wiki-link]]` styling & navigation, or a toggleable plain raw Markdown view.
 - **Wiki-links** `[[Note Title]]` with autocomplete, an interactive **D3 graph view**, bookmarks, split view (two notes side by side) and a **command palette** (`Ctrl/Cmd+K`).
 
 ### Offline, sync and collaboration
@@ -34,7 +34,7 @@ Scoped tokens (`read`/`write`/`delete`) for scripts and integrations: notes CRUD
 |---|---|
 | Frontend | React 18, TypeScript, Vite 7 |
 | Styling | Tailwind CSS 3 (compiled at build time, typography plugin), `lucide-react` icons |
-| Markdown / graph | `react-markdown` + `remark-gfm`; `d3` |
+| Markdown / graph | Tiptap v3 (`@tiptap/react`, `@tiptap/markdown`), `react-markdown` + `remark-gfm` (AI pane); `d3` |
 | Offline | `dexie` (IndexedDB), Workbox-generated service worker |
 | Backend | Node.js 22+, Express 5, `sqlite3` (WAL), `ws` |
 | Security | `bcrypt`, `jsonwebtoken`, `helmet`, `express-rate-limit`, Node `crypto` (HMAC, AES-GCM) |

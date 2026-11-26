@@ -28,10 +28,6 @@ const AccountSettingsModal: React.FC<{
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
 
-  // Keybind Settings State
-  const [keybindSplitBlock, setKeybindSplitBlock] = useState(user.keybindSplitBlock || 'Enter');
-  const [keybindNewLine, setKeybindNewLine] = useState(user.keybindNewLine || 'Shift+Enter');
-
   const handleFetchModels = async () => {
     if (!aiEndpoint) {
       setError('Please provide an endpoint to fetch models from');
@@ -72,8 +68,6 @@ const AccountSettingsModal: React.FC<{
       setAiApiKey('');
       setAiKeyDirty(false);
       setAiModel(user.aiModel || '');
-      setKeybindSplitBlock(user.keybindSplitBlock || 'Enter');
-      setKeybindNewLine(user.keybindNewLine || 'Shift+Enter');
       setAvailableModels([]);
       setError('');
       setSuccess('');
@@ -98,9 +92,6 @@ const AccountSettingsModal: React.FC<{
       if (aiEndpoint !== (user.aiEndpoint || '')) updates.aiEndpoint = aiEndpoint;
       if (aiKeyDirty) updates.aiApiKey = aiApiKey; // empty string clears the stored key
       if (aiModel !== (user.aiModel || '')) updates.aiModel = aiModel;
-      
-      if (keybindSplitBlock !== (user.keybindSplitBlock || 'Enter')) updates.keybindSplitBlock = keybindSplitBlock;
-      if (keybindNewLine !== (user.keybindNewLine || 'Shift+Enter')) updates.keybindNewLine = keybindNewLine;
 
       if (Object.keys(updates).length === 0) {
         setError('No changes to save');
@@ -110,7 +101,7 @@ const AccountSettingsModal: React.FC<{
 
       const updated = await db.updateUserSettings(user.id, updates);
       setSuccess('Settings updated!');
-      onUserUpdate({ ...user, username: updated.username, email: updated.email, isAdmin: updated.isAdmin, token: updated.token, emailVerified: updated.emailVerified, aiEndpoint: updated.aiEndpoint, hasAiApiKey: updated.hasAiApiKey, aiModel: updated.aiModel, keybindSplitBlock: updated.keybindSplitBlock, keybindNewLine: updated.keybindNewLine });
+      onUserUpdate({ ...user, username: updated.username, email: updated.email, isAdmin: updated.isAdmin, token: updated.token, emailVerified: updated.emailVerified, aiEndpoint: updated.aiEndpoint, hasAiApiKey: updated.hasAiApiKey, aiModel: updated.aiModel });
       setCurrentPassword('');
       setNewPassword('');
     } catch (err: any) {
@@ -123,8 +114,8 @@ const AccountSettingsModal: React.FC<{
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="bg-obsidian-sidebar/90 backdrop-blur-2xl border border-obsidian-border/50 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
+    <div className="fixed inset-0 bg-black/65 z-50 flex items-center justify-center p-4">
+      <div className="bg-[#1a152b] border border-obsidian-border/60 rounded-2xl shadow-2xl w-full max-w-md overflow-hidden">
         <div className="flex justify-between items-center p-4 border-b border-obsidian-border/50 bg-white/5">
           <div className="flex items-center gap-2">
             <Settings className="w-5 h-5 text-obsidian-accent" />
@@ -240,63 +231,6 @@ const AccountSettingsModal: React.FC<{
                   className="w-full bg-obsidian-bg/50 border border-obsidian-border/50 rounded-lg p-2.5 text-white text-sm focus:border-obsidian-accent focus:outline-none placeholder-gray-500"
                 />
               )}
-            </div>
-          </div>
-
-          {/* Keybind Settings */}
-          <div className="border-t border-obsidian-border/30 pt-4 space-y-3">
-            <h4 className="text-sm font-bold text-gray-300">Editor Keybinds</h4>
-            <div>
-              <label className="block text-xs font-bold text-gray-400 mb-1">Split Block</label>
-              <input
-                value={keybindSplitBlock}
-                readOnly
-                onKeyDown={(e) => {
-                  e.preventDefault();
-                  const keys = [];
-                  if (e.ctrlKey) keys.push('Ctrl');
-                  if (e.altKey) keys.push('Alt');
-                  if (e.shiftKey && e.key !== 'Shift') keys.push('Shift');
-                  if (e.metaKey) keys.push('Cmd');
-                  
-                  const key = e.key;
-                  if (!['Control', 'Alt', 'Shift', 'Meta'].includes(key)) {
-                    let keyName = key;
-                    if (keyName === ' ') keyName = 'Space';
-                    else if (keyName.length === 1) keyName = keyName.toUpperCase();
-                    keys.push(keyName);
-                    setKeybindSplitBlock(keys.join('+'));
-                  }
-                }}
-                placeholder="Click and press keys..."
-                className="w-full bg-obsidian-bg/50 border border-obsidian-border/50 rounded-lg p-2.5 text-white text-sm focus:border-obsidian-accent focus:outline-none cursor-pointer placeholder-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-gray-400 mb-1">New Line (Soft Break)</label>
-              <input
-                value={keybindNewLine}
-                readOnly
-                onKeyDown={(e) => {
-                  e.preventDefault();
-                  const keys = [];
-                  if (e.ctrlKey) keys.push('Ctrl');
-                  if (e.altKey) keys.push('Alt');
-                  if (e.shiftKey && e.key !== 'Shift') keys.push('Shift');
-                  if (e.metaKey) keys.push('Cmd');
-                  
-                  const key = e.key;
-                  if (!['Control', 'Alt', 'Shift', 'Meta'].includes(key)) {
-                    let keyName = key;
-                    if (keyName === ' ') keyName = 'Space';
-                    else if (keyName.length === 1) keyName = keyName.toUpperCase();
-                    keys.push(keyName);
-                    setKeybindNewLine(keys.join('+'));
-                  }
-                }}
-                placeholder="Click and press keys..."
-                className="w-full bg-obsidian-bg/50 border border-obsidian-border/50 rounded-lg p-2.5 text-white text-sm focus:border-obsidian-accent focus:outline-none cursor-pointer placeholder-gray-500"
-              />
             </div>
           </div>
 

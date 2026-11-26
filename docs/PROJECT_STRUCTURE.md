@@ -44,9 +44,14 @@ netherite-notes/
 │   ├── App.tsx                    # Root: session, vaults, notes, WebSocket, layout, command palette wiring
 │   ├── index.css                  # Tailwind entry + app shell styles
 │   ├── constants.ts  types.ts
-│   ├── lib/urlTokens.ts          # Reads one-time #reset / #verify tokens and clears them from the URL
+│   ├── lib/
+│   │   ├── urlTokens.ts           # Reads one-time #reset / #verify tokens and clears them from the URL
+│   │   └── markdownHelpers.ts     # Markdown serialization, [[wiki-link]] unescaping, paste detection
+│   ├── hooks/
+│   │   └── useNotePersistence.ts  # Debounced note state, throttled WS relay, serialized saves & unload flush
 │   ├── components/
-│   │   ├── MarkdownEditor.tsx     # Block-based live-preview editor, raw mode, [[wikilink]] autocomplete
+│   │   ├── MarkdownEditor.tsx     # Unified Tiptap live-preview editor, raw mode, [[wikilink]] autocomplete
+│   │   ├── editor/                # WikiLinkExtension, SmartMarkdownShortcuts (Shift+Enter/task/paste)
 │   │   ├── GraphView.tsx          # D3 force-directed link graph
 │   │   ├── AIPane.tsx             # AI assistant panel (browser → user's endpoint, SSE, <think>, Apply/Undo)
 │   │   ├── CommandPalette.tsx     # Ctrl/Cmd+K palette

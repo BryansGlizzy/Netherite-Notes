@@ -289,23 +289,60 @@ export const saveNote = async (note: Note): Promise<Note> => {
   return note;
 };
 
-export const updateNote = async (noteId: string, updates: Partial<Note>): Promise<void> => {
-  if (updates.id === undefined) updates.id = noteId; 
-  // Get partial note from db and update it
-  const existing = await localDb.notes.get(noteId);
-  if (existing) {
-    await localDb.notes.put({ ...existing, ...updates });
+export const updateNote = async (
+  noteId: string,
+  updates: Partial<Note>,
+  options?: { keepalive?: boolean; fullNote?: Note }
+): Promise<void> => {
+  const payload: Partial<Note> = { ...updates, id: updates.id ?? noteId };
+
+  if (options?.fullNote) {
+    await localDb.notes.put(options.fullNote);
+  } else {
+    const existing = await localDb.notes.get(noteId);
+    if (existing) {
+      await localDb.notes.put({ ...existing, ...payload });
+    }
   }
 
   if (isOnline()) {
     try {
-      await request(`/notes/${noteId}`, { method: 'PUT', body: JSON.stringify(updates) });
+      const body = JSON.stringify(payload);
+      // Browser keepalive fetch enforces a ~64KB payload limit.
+      const useKeepalive = Boolean(options?.keepalive && body.length < 60000);
+      await request(`/notes/${noteId}`, {
+        method: 'PUT',
+        body,
+        ...(useKeepalive ? { keepalive: true } : {}),
+      });
       return;
     } catch (e) {
       console.warn('Network update failed, queueing sync');
     }
   }
-  await localDb.syncQueue.add({ operation: 'UPDATE', endpoint: `/notes/${noteId}`, method: 'PUT', payload: updates, createdAt: Date.now() });
+
+  // Coalesce queued offline updates for the same note so offline edits never accumulate duplicate queue items.
+  const queue = await localDb.syncQueue.orderBy('createdAt').toArray();
+  const existingQueued = [...queue].reverse().find(
+    (item) =>
+      (item.operation === 'UPDATE' && item.endpoint === `/notes/${noteId}`) ||
+      (item.operation === 'CREATE' && item.endpoint === '/notes' && item.payload?.id === noteId)
+  );
+
+  if (existingQueued?.id !== undefined) {
+    await localDb.syncQueue.update(existingQueued.id, {
+      payload: { ...(existingQueued.payload || {}), ...payload },
+      createdAt: Date.now(),
+    });
+  } else {
+    await localDb.syncQueue.add({
+      operation: 'UPDATE',
+      endpoint: `/notes/${noteId}`,
+      method: 'PUT',
+      payload,
+      createdAt: Date.now(),
+    });
+  }
 };
 
 export const deleteNote = async (noteId: string): Promise<void> => {

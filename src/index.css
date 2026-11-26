@@ -16,38 +16,275 @@ html, body {
   }
 }
 
-/* Glassmorphism utility */
-.glass {
-  background: rgba(255, 255, 255, 0.05);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+/* App shell (moved from inline <style> in index.html so the CSP needs no inline styles for it) */
+body {
+  background-color: #121317;
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(124, 59, 237, 0.14) 0%, transparent 42%),
+    radial-gradient(circle at 100% 100%, rgba(28, 23, 45, 0.75) 0%, transparent 45%);
+  color: #e2e8f0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  overflow: hidden; /* App-like feel */
 }
 
-/* App shell (moved from inline <style> in index.html so the CSP needs no inline styles for it) */
-      body {
-        background-color: #121317;
-        background-image: 
-            radial-gradient(circle at 0% 0%, rgba(124, 59, 237, 0.15) 0%, transparent 40%),
-            radial-gradient(circle at 100% 100%, rgba(28, 23, 45, 0.8) 0%, transparent 40%),
-            radial-gradient(circle at 50% 50%, rgba(124, 59, 237, 0.05) 0%, transparent 60%);
-        background-attachment: fixed;
-        color: #e2e8f0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-        overflow: hidden; /* App-like feel */
-      }
-      /* Custom Scrollbar */
-      ::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
-      }
-      ::-webkit-scrollbar-track {
-        background: transparent;
-      }
-      ::-webkit-scrollbar-thumb {
-        background: rgba(124, 59, 237, 0.3);
-        border-radius: 4px;
-      }
-      ::-webkit-scrollbar-thumb:hover {
-        background: rgba(124, 59, 237, 0.5);
-      }
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(124, 59, 237, 0.3);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(124, 59, 237, 0.5);
+}
+
+/* Smooth scrolling on touch devices without layout thrashing */
+.editor-scroll-area {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+/* Unified Live Markdown Editor (Tiptap / ProseMirror) */
+.netherite-editor .ProseMirror {
+  outline: none;
+  min-height: 60vh;
+  font-size: 16px; /* Prevents iOS Safari auto-zoom on focus */
+  line-height: 1.7;
+  color: #e2e8f0;
+  caret-color: #a78bfa;
+  word-wrap: break-word;
+}
+
+@media (min-width: 768px) {
+  .netherite-editor .ProseMirror {
+    font-size: 17px;
+  }
+}
+
+.netherite-editor .ProseMirror p.is-editor-empty:first-child::before {
+  color: #64748b;
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  pointer-events: none;
+}
+
+.netherite-editor .ProseMirror p {
+  margin: 0.35em 0;
+}
+
+.netherite-editor .ProseMirror h1,
+.netherite-editor .ProseMirror h2,
+.netherite-editor .ProseMirror h3,
+.netherite-editor .ProseMirror h4,
+.netherite-editor .ProseMirror h5,
+.netherite-editor .ProseMirror h6 {
+  font-weight: 700;
+  color: #f8fafc;
+  line-height: 1.3;
+  margin-top: 1.15em;
+  margin-bottom: 0.4em;
+}
+
+.netherite-editor .ProseMirror h1 { font-size: 1.875rem; }
+.netherite-editor .ProseMirror h2 { font-size: 1.5rem; }
+.netherite-editor .ProseMirror h3 { font-size: 1.25rem; }
+.netherite-editor .ProseMirror h4 { font-size: 1.125rem; }
+.netherite-editor .ProseMirror h5 { font-size: 1rem; color: #cbd5e1; }
+.netherite-editor .ProseMirror h6 { font-size: 0.875rem; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }
+
+.netherite-editor .ProseMirror > :first-child {
+  margin-top: 0;
+}
+
+.netherite-editor .ProseMirror strong {
+  color: #f8fafc;
+  font-weight: 700;
+}
+
+.netherite-editor .ProseMirror em {
+  font-style: italic;
+}
+
+.netherite-editor .ProseMirror s {
+  text-decoration: line-through;
+  color: #94a3b8;
+}
+
+.netherite-editor .ProseMirror a {
+  color: #a78bfa;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.netherite-editor .ProseMirror code {
+  background: rgba(255, 255, 255, 0.08);
+  color: #f472b6;
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+  font-size: 0.9em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.netherite-editor .ProseMirror pre {
+  background: #171326;
+  border: 1px solid #2a2440;
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  margin: 0.75em 0;
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.netherite-editor .ProseMirror pre code {
+  background: transparent;
+  color: #e2e8f0;
+  padding: 0;
+  font-size: inherit;
+}
+
+.netherite-editor .ProseMirror blockquote {
+  border-left: 3px solid #7c3bed;
+  padding-left: 1rem;
+  margin: 0.75em 0;
+  color: #cbd5e1;
+  background: rgba(124, 59, 237, 0.06);
+  padding-top: 0.25rem;
+  padding-bottom: 0.25rem;
+  border-radius: 0 6px 6px 0;
+}
+
+.netherite-editor .ProseMirror ul:not([data-type="taskList"]) {
+  list-style-type: disc;
+  padding-left: 1.5rem;
+  margin: 0.45em 0;
+}
+
+.netherite-editor .ProseMirror ol {
+  list-style-type: decimal;
+  padding-left: 1.5rem;
+  margin: 0.45em 0;
+}
+
+.netherite-editor .ProseMirror li {
+  margin: 0.2em 0;
+}
+
+.netherite-editor .ProseMirror li > p {
+  margin: 0.15em 0;
+}
+
+/* Interactive Task Lists */
+.netherite-editor .ProseMirror ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.25rem;
+  margin: 0.5em 0;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] ul[data-type="taskList"] {
+  padding-left: 1.5rem;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  margin: 0.3em 0;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li > label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.15rem 0.15rem 0;
+  user-select: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border-radius: 4px;
+  border: 2px solid #4c4270;
+  background: transparent;
+  cursor: pointer;
+  position: relative;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+  background: #7c3bed;
+  border-color: #7c3bed;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li > label input[type="checkbox"]:checked::after {
+  content: '✓';
+  position: absolute;
+  top: -1px;
+  left: 2px;
+  color: #ffffff;
+  font-size: 0.78rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.netherite-editor .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div > p {
+  text-decoration: line-through;
+  color: #64748b;
+}
+
+.netherite-editor .ProseMirror hr {
+  border: none;
+  border-top: 1px solid #2a2440;
+  margin: 1.25em 0;
+}
+
+/* Tables */
+.netherite-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.85em 0;
+  overflow: hidden;
+  border: 1px solid #2a2440;
+  border-radius: 6px;
+}
+
+.netherite-editor .ProseMirror th,
+.netherite-editor .ProseMirror td {
+  border: 1px solid #2a2440;
+  padding: 0.45rem 0.7rem;
+  vertical-align: top;
+  text-align: left;
+  min-width: 72px;
+}
+
+.netherite-editor .ProseMirror th {
+  background: rgba(124, 59, 237, 0.12);
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+/* Inline [[wiki-link]] token highlight */
+.netherite-editor .ProseMirror .wikilink-token {
+  color: #a78bfa;
+  background: rgba(124, 59, 237, 0.14);
+  border-radius: 4px;
+  padding: 0 3px;
+  cursor: pointer;
+}

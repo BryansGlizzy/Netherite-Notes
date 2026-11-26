@@ -1,16 +1,26 @@
 import React, { useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useEditor, EditorContent } from '@tiptap/react';
+import type { Editor } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import TaskList from '@tiptap/extension-task-list';
+import TaskItem from '@tiptap/extension-task-item';
+import Placeholder from '@tiptap/extension-placeholder';
+import { Table, TableRow, TableHeader, TableCell } from '@tiptap/extension-table';
+import { Markdown } from '@tiptap/markdown';
 import { SplitSquareHorizontal, X, Bot, Code } from 'lucide-react';
-import { Note } from '../types';
+import { WikiLinkExtension } from './editor/WikiLinkExtension';
+import { SmartMarkdownShortcuts } from './editor/SmartMarkdownShortcuts';
+import { serializeEditorMarkdown } from '../lib/markdownHelpers';
 
 interface MarkdownEditorProps {
+  noteId?: string;
   content: string;
   title: string;
-  onChangeContent: (value: string) => void;
-  onChangeTitle: (value: string) => void;
+  onChangeContent: (value: string, noteId?: string) => void;
+  onChangeTitle: (value: string, noteId?: string) => void;
   readOnly?: boolean;
-  notes?: Note[];
+  noteTitles?: string[];
+  onOpenNoteByTitle?: (title: string) => boolean | void;
   onSplit?: () => void;
   onClosePane?: () => void;
   showCloseButton?: boolean;
@@ -18,88 +28,29 @@ interface MarkdownEditorProps {
   aiPaneOpen?: boolean;
   onToggleAIPane?: () => void;
   disableAIToggle?: boolean;
-  keybindSplitBlock?: string;
-  keybindNewLine?: string;
+  saveStatus?: 'saved' | 'saving' | 'offline';
 }
 
 type EditorViewMode = 'live' | 'raw';
 
-function matchesKeybind(e: React.KeyboardEvent, keybindStr: string = '') {
-  if (!keybindStr) return false;
-  const parts = keybindStr.toLowerCase().split('+').map(p => p.trim());
-  const needsCtrl = parts.includes('ctrl');
-  const needsAlt = parts.includes('alt');
-  const needsShift = parts.includes('shift');
-  const needsMeta = parts.includes('meta') || parts.includes('cmd');
-  
-  const key = parts.filter(p => !['ctrl', 'alt', 'shift', 'meta', 'cmd'].includes(p))[0];
-  
-  if (!!e.ctrlKey !== needsCtrl) return false;
-  if (!!e.altKey !== needsAlt) return false;
-  if (!!e.shiftKey !== needsShift) return false;
-  if (!!e.metaKey !== needsMeta) return false;
-  
-  return e.key.toLowerCase() === key;
+interface SuggestionCoords {
+  top: number;
+  left: number;
+  openUpwards: boolean;
 }
 
-// Regex to detect existing GFM task list syntax:  - [ ]  or  - [x]  (with optional * or + bullet)
-const TASK_LINE_RE = /^(\s*[-*+]\s+)\[( |x)\]\s?/i;
-
-function splitMarkdownIntoBlocks(markdown: string): string[] {
-  if (!markdown) return [''];
-  
-  const blocks: string[] = [];
-  const lines = markdown.split('\n');
-  let currentBlock: string[] = [];
-  let inCodeBlock = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.trim().startsWith('```')) {
-      inCodeBlock = !inCodeBlock;
-    }
-
-    if (!inCodeBlock && line.trim() === '') {
-      if (currentBlock.length > 0) {
-        blocks.push(currentBlock.join('\n'));
-        currentBlock = [];
-      } else {
-        currentBlock.push(line);
-      }
-    } else {
-      currentBlock.push(line);
-    }
-  }
-
-  if (currentBlock.length > 0) {
-    blocks.push(currentBlock.join('\n'));
-  }
-
-  return blocks.length > 0 ? blocks : [''];
+function escapeRegExp(str: string) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function toggleCheckboxInMarkdown(markdown: string, checkboxIndex: number): string {
-  let count = 0;
-  const lines = markdown.split('\n');
-  for (let i = 0; i < lines.length; i++) {
-    if (TASK_LINE_RE.test(lines[i])) {
-      if (count === checkboxIndex) {
-        lines[i] = lines[i].replace(TASK_LINE_RE, (_, bullet, state) =>
-          state.toLowerCase() === 'x' ? `${bullet}[ ] ` : `${bullet}[x] `
-        );
-        break;
-      }
-      count++;
-    }
-  }
-  return lines.join('\n');
-}
-
-// --- Helper: Caret Coordinates ---
-const getCaretOffset = (element: HTMLTextAreaElement, position: number) => {
+const getTextareaCaretOffset = (
+  element: HTMLTextAreaElement,
+  position: number,
+  container: HTMLElement | null
+): SuggestionCoords => {
   const style = window.getComputedStyle(element);
   const div = document.createElement('div');
-  
+
   const styleProperties = [
     'direction', 'boxSizing', 'width', 'height', 'overflowX', 'overflowY',
     'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
@@ -107,10 +58,10 @@ const getCaretOffset = (element: HTMLTextAreaElement, position: number) => {
     'fontStyle', 'fontVariant', 'fontWeight', 'fontStretch', 'fontSize',
     'fontSizeAdjust', 'lineHeight', 'fontFamily', 'textAlign',
     'textTransform', 'whiteSpace', 'wordBreak', 'wordWrap', 'letterSpacing',
-    'tabSize', 'MozTabSize'
+    'tabSize',
   ] as const;
 
-  styleProperties.forEach(prop => {
+  styleProperties.forEach((prop) => {
     // @ts-ignore
     div.style[prop] = style[prop];
   });
@@ -119,7 +70,6 @@ const getCaretOffset = (element: HTMLTextAreaElement, position: number) => {
   div.style.visibility = 'hidden';
   div.style.whiteSpace = 'pre-wrap';
   div.style.wordWrap = 'break-word';
-
   div.textContent = element.value.substring(0, position);
 
   const span = document.createElement('span');
@@ -128,28 +78,33 @@ const getCaretOffset = (element: HTMLTextAreaElement, position: number) => {
 
   element.parentNode?.appendChild(div);
 
-  const top = span.offsetTop - element.scrollTop;
-  const left = span.offsetLeft - element.scrollLeft;
+  const lineHeight = parseFloat(style.lineHeight || '24');
+  const rawTop = span.offsetTop - element.scrollTop + element.offsetTop + lineHeight;
+  const rawLeft = span.offsetLeft - element.scrollLeft + element.offsetLeft;
 
   element.parentNode?.removeChild(div);
 
+  const containerWidth = container?.clientWidth || 320;
+  const containerHeight = container?.clientHeight || 480;
+  const clampedLeft = Math.max(8, Math.min(rawLeft, Math.max(8, containerWidth - 260)));
+  const openUpwards = rawTop + 210 > containerHeight + (container?.scrollTop || 0);
+
   return {
-    top: top + element.offsetTop + parseFloat(style.lineHeight || '24'),
-    left: left + element.offsetLeft
+    top: openUpwards ? Math.max(8, rawTop - lineHeight - 6) : rawTop,
+    left: clampedLeft,
+    openUpwards,
   };
 };
 
-function escapeRegExp(string: string) {
-  return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
+  noteId,
   content,
   title,
   onChangeContent,
   onChangeTitle,
   readOnly = false,
-  notes = [],
+  noteTitles = [],
+  onOpenNoteByTitle,
   onSplit,
   onClosePane,
   showCloseButton = false,
@@ -157,72 +112,149 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   aiPaneOpen = false,
   onToggleAIPane,
   disableAIToggle = false,
-  keybindSplitBlock = 'Enter',
-  keybindNewLine = 'Shift+Enter'
+  saveStatus = 'saved',
 }) => {
   const [viewMode, setViewMode] = useState<EditorViewMode>('live');
-  
-  // Live Preview Block State
-  const [blocks, setBlocks] = useState<string[]>(() => splitMarkdownIntoBlocks(content));
-  const [lastPropagatedContent, setLastPropagatedContent] = useState(content);
-  const [activeBlockIndex, setActiveBlockIndex] = useState<number | null>(null);
-  const [pendingCaretPos, setPendingCaretPos] = useState<{ index: number, position: number } | null>(null);
+  const [localTitle, setLocalTitle] = useState(title);
+  const [localRawContent, setLocalRawContent] = useState(content);
 
-  // Sync from props if content changes externally (e.g. AI writes, or different note loads)
-  useEffect(() => {
-    if (content !== lastPropagatedContent) {
-      setBlocks(splitMarkdownIntoBlocks(content));
-      setLastPropagatedContent(content);
-    }
-  }, [content, lastPropagatedContent]);
+  // Refs to avoid stale closures in Tiptap handlers without recreating the editor
+  const noteIdRef = useRef(noteId);
+  noteIdRef.current = noteId;
 
-  // Autocomplete State
+  const onChangeContentRef = useRef(onChangeContent);
+  onChangeContentRef.current = onChangeContent;
+
+  const onChangeTitleRef = useRef(onChangeTitle);
+  onChangeTitleRef.current = onChangeTitle;
+
+  const onOpenNoteByTitleRef = useRef(onOpenNoteByTitle);
+  onOpenNoteByTitleRef.current = onOpenNoteByTitle;
+
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+
+  const lastEmittedTitleRef = useRef(title);
+  const lastEmittedContentRef = useRef(content);
+  const isDirtyRef = useRef(false);
+  const serializeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingMarkdownRef = useRef<() => void>(() => {});
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const rawTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Wiki-link autocomplete state + refs
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
-  const [suggestionsCoords, setSuggestionsCoords] = useState({ top: 0, left: 0 });
+  const [suggestionsCoords, setSuggestionsCoords] = useState<SuggestionCoords>({
+    top: 0,
+    left: 0,
+    openUpwards: false,
+  });
   const [query, setQuery] = useState('');
   const [selectedSuggestionIndex, setSelectedSuggestionIndex] = useState(0);
-  const isOverSuggestionsRef = useRef(false);
 
-  // Manage programmatic focus and caret placement for blocks
-  useEffect(() => {
-    if (activeBlockIndex !== null) {
-      const el = document.getElementById(`block-textarea-${activeBlockIndex}`) as HTMLTextAreaElement;
-      if (el) {
-        el.style.height = 'auto';
-        el.style.height = `${el.scrollHeight}px`;
-        if (document.activeElement !== el) {
-          el.focus();
-          if (pendingCaretPos && pendingCaretPos.index === activeBlockIndex) {
-            el.setSelectionRange(pendingCaretPos.position, pendingCaretPos.position);
-            setPendingCaretPos(null);
-          }
-        }
-      }
+  const suggestionsOpenRef = useRef(suggestionsOpen);
+  suggestionsOpenRef.current = suggestionsOpen;
+
+  const selectedSuggestionIndexRef = useRef(selectedSuggestionIndex);
+  selectedSuggestionIndexRef.current = selectedSuggestionIndex;
+
+  const filteredSuggestions = useMemo(() => {
+    if (!noteTitles.length) return [];
+    const lowercaseQuery = query.toLowerCase();
+    if (!lowercaseQuery) return noteTitles.slice(0, 10);
+
+    const wordBoundaryRe = new RegExp(`\\b${escapeRegExp(lowercaseQuery)}`);
+    return noteTitles
+      .filter((t) => t && t.toLowerCase().includes(lowercaseQuery))
+      .map((t) => {
+        const lowerTitle = t.toLowerCase();
+        let score = 40;
+        if (lowerTitle === lowercaseQuery) score = 100;
+        else if (lowerTitle.startsWith(lowercaseQuery)) score = 80;
+        else if (wordBoundaryRe.test(lowerTitle)) score = 60;
+        return { title: t, score };
+      })
+      .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+      .slice(0, 15)
+      .map((item) => item.title);
+  }, [noteTitles, query]);
+
+  const filteredSuggestionsRef = useRef(filteredSuggestions);
+  filteredSuggestionsRef.current = filteredSuggestions;
+
+  const checkLiveWikilinkQuery = useCallback((ed: Editor) => {
+    if (readOnlyRef.current || !ed.isEditable) {
+      setSuggestionsOpen(false);
+      return;
     }
-  }, [activeBlockIndex, pendingCaretPos, content]);
 
-  const handleBlockChange = (idx: number, newBlockVal: string) => {
-    if (readOnly) return;
-    const newBlocks = [...blocks];
-    newBlocks[idx] = newBlockVal;
-    setBlocks(newBlocks);
-    const newContent = newBlocks.join('\n\n');
-    setLastPropagatedContent(newContent);
-    onChangeContent(newContent);
-  };
+    const { selection } = ed.state;
+    if (!selection.empty) {
+      setSuggestionsOpen(false);
+      return;
+    }
 
-  const handleCheckboxToggle = useCallback((blockIdx: number, checkboxIndex: number) => {
-    if (readOnly) return;
-    const newBlocks = [...blocks];
-    newBlocks[blockIdx] = toggleCheckboxInMarkdown(newBlocks[blockIdx], checkboxIndex);
-    setBlocks(newBlocks);
-    const newContent = newBlocks.join('\n\n');
-    setLastPropagatedContent(newContent);
-    onChangeContent(newContent);
-  }, [blocks, onChangeContent, readOnly]);
+    const { $from } = selection;
+    if ($from.parent.type.name === 'codeBlock') {
+      setSuggestionsOpen(false);
+      return;
+    }
 
-  const checkWikilinkQuery = (textarea: HTMLTextAreaElement) => {
-    if (!textarea || readOnly) return;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', '\ufffc');
+    const lastBreak = textBefore.lastIndexOf('\n');
+    const lineBeforeCursor = textBefore.slice(lastBreak + 1);
+
+    const lastOpen = lineBeforeCursor.lastIndexOf('[[');
+    const lastClose = lineBeforeCursor.lastIndexOf(']]');
+
+    if (lastOpen !== -1 && lastOpen > lastClose) {
+      const textAfter = $from.parent.textBetween(
+        $from.parentOffset,
+        $from.parent.content.size,
+        '\n',
+        '\ufffc'
+      );
+      const nextBreak = textAfter.indexOf('\n');
+      const lineAfterCursor = nextBreak === -1 ? textAfter : textAfter.slice(0, nextBreak);
+      const nextClose = lineAfterCursor.indexOf(']]');
+      const nextOpen = lineAfterCursor.indexOf('[[');
+      if (nextClose !== -1 && (nextOpen === -1 || nextClose < nextOpen)) {
+        setSuggestionsOpen(false);
+        return;
+      }
+
+      const nextQuery = lineBeforeCursor.slice(lastOpen + 2);
+      setQuery((prev) => {
+        if (prev !== nextQuery) setSelectedSuggestionIndex(0);
+        return nextQuery;
+      });
+
+      const container = scrollContainerRef.current;
+      if (container) {
+        const coords = ed.view.coordsAtPos($from.pos);
+        const rect = container.getBoundingClientRect();
+        const relTop = coords.bottom - rect.top + container.scrollTop + 4;
+        const relLeft = coords.left - rect.left + container.scrollLeft;
+        const clampedLeft = Math.max(8, Math.min(relLeft, Math.max(8, container.clientWidth - 260)));
+        const openUpwards = coords.bottom - rect.top + 210 > container.clientHeight;
+
+        setSuggestionsCoords({
+          top: openUpwards ? Math.max(8, coords.top - rect.top + container.scrollTop - 4) : relTop,
+          left: clampedLeft,
+          openUpwards,
+        });
+      }
+      setSuggestionsOpen(true);
+    } else {
+      setSuggestionsOpen(false);
+    }
+  }, []);
+
+  const checkRawWikilinkQuery = useCallback((textarea: HTMLTextAreaElement) => {
+    if (!textarea || readOnlyRef.current) {
+      setSuggestionsOpen(false);
+      return;
+    }
 
     const text = textarea.value;
     const cursorPos = textarea.selectionStart;
@@ -234,199 +266,366 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
     const lastCloseBracket = currentLineText.lastIndexOf(']]');
 
     if (lastOpenBracket !== -1 && lastOpenBracket > lastCloseBracket) {
+      const textAfterCursor = text.slice(cursorPos);
+      const nextLineBreak = textAfterCursor.indexOf('\n');
+      const lineAfterCursor = nextLineBreak === -1 ? textAfterCursor : textAfterCursor.slice(0, nextLineBreak);
+      const nextClose = lineAfterCursor.indexOf(']]');
+      const nextOpen = lineAfterCursor.indexOf('[[');
+      if (nextClose !== -1 && (nextOpen === -1 || nextClose < nextOpen)) {
+        setSuggestionsOpen(false);
+        return;
+      }
+
       const q = currentLineText.slice(lastOpenBracket + 2);
-      setQuery(prevQ => {
+      setQuery((prevQ) => {
         if (prevQ !== q) setSelectedSuggestionIndex(0);
         return q;
       });
-      const coords = getCaretOffset(textarea, cursorPos);
-      setSuggestionsCoords(coords);
+      setSuggestionsCoords(getTextareaCaretOffset(textarea, cursorPos, scrollContainerRef.current));
       setSuggestionsOpen(true);
     } else {
       setSuggestionsOpen(false);
     }
-  };
+  }, []);
 
-  const filteredSuggestions = useMemo(() => {
-    if (!notes) return [];
-    const lowercaseQuery = query.toLowerCase();
-    if (!lowercaseQuery) return notes.map(n => n.title).filter(Boolean).slice(0, 10);
+  const handleSelectNoteRef = useRef<(noteTitle: string) => void>(() => {});
 
-    const matches = notes.filter(n => n.title && n.title.toLowerCase().includes(lowercaseQuery));
-    return matches
-      .map(note => {
-        const t = note.title;
-        const lowerTitle = t.toLowerCase();
-        let score = 0;
-        if (lowerTitle === lowercaseQuery) score = 100; 
-        else if (lowerTitle.startsWith(lowercaseQuery)) score = 80; 
-        else if (new RegExp(`\\b${escapeRegExp(lowercaseQuery)}`).test(lowerTitle)) score = 60; 
-        else score = 40; 
-        return { title: t, score };
-      })
-      .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
-      .map(item => item.title);
-  }, [notes, query]);
-
-  const handleSelectNote = (noteTitle: string) => {
-    const textarea = document.activeElement as HTMLTextAreaElement;
-    if (!textarea || textarea.tagName !== 'TEXTAREA') return;
-
-    const text = textarea.value;
-    const cursorPos = textarea.selectionStart;
-    const textBeforeCursor = text.slice(0, cursorPos);
-    const lastIndex = textBeforeCursor.lastIndexOf('[[');
-    if (lastIndex === -1) return;
-
-    const textAfterCursor = text.slice(cursorPos);
-    const newTextBeforeCursor = textBeforeCursor.slice(0, lastIndex) + `[[${noteTitle}]]`;
-    let newTextAfterCursor = textAfterCursor;
-    if (textAfterCursor.startsWith(']]')) {
-      newTextAfterCursor = textAfterCursor.slice(2);
-    }
-
-    const newBlockVal = newTextBeforeCursor + newTextAfterCursor;
-    const newCursorPos = newTextBeforeCursor.length;
-
-    if (viewMode === 'live') {
-      if (activeBlockIndex !== null) {
-        const newBlocks = [...blocks];
-        newBlocks[activeBlockIndex] = newBlockVal;
-        setBlocks(newBlocks);
-        const newContent = newBlocks.join('\n\n');
-        setLastPropagatedContent(newContent);
-        onChangeContent(newContent);
-        setPendingCaretPos({ index: activeBlockIndex, position: newCursorPos });
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({
+        link: {
+          openOnClick: false,
+          autolink: true,
+          linkOnPaste: true,
+        },
+        heading: {
+          levels: [1, 2, 3, 4, 5, 6],
+        },
+      }),
+      TaskList,
+      TaskItem.configure({
+        nested: true,
+      }),
+      Table.configure({
+        resizable: false,
+      }),
+      TableRow,
+      TableHeader,
+      TableCell,
+      Placeholder.configure({
+        placeholder: 'Start writing… (# heading, - list, [ ] task, [[link]])',
+      }),
+      Markdown.configure({
+        markedOptions: {
+          gfm: true,
+          breaks: true,
+        },
+      }),
+      WikiLinkExtension.configure({
+        onNavigate: (noteTitle: string) => {
+          flushPendingMarkdownRef.current();
+          return onOpenNoteByTitleRef.current?.(noteTitle);
+        },
+      }),
+      SmartMarkdownShortcuts,
+    ],
+    content: content || '',
+    contentType: 'markdown',
+    editable: !readOnly,
+    shouldRerenderOnTransaction: false,
+    editorProps: {
+      attributes: {
+        class: 'ProseMirror-body',
+      },
+      handleKeyDown: (_view, event) => {
+        if (!suggestionsOpenRef.current || filteredSuggestionsRef.current.length === 0) {
+          return false;
+        }
+        const suggestions = filteredSuggestionsRef.current;
+        if (event.key === 'ArrowDown') {
+          event.preventDefault();
+          setSelectedSuggestionIndex((prev) => (prev + 1) % suggestions.length);
+          return true;
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault();
+          setSelectedSuggestionIndex((prev) => (prev - 1 + suggestions.length) % suggestions.length);
+          return true;
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          event.preventDefault();
+          const chosen = suggestions[selectedSuggestionIndexRef.current] ?? suggestions[0];
+          if (chosen) handleSelectNoteRef.current(chosen);
+          return true;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          setSuggestionsOpen(false);
+          return true;
+        }
+        return false;
+      },
+    },
+    onUpdate: ({ editor: ed }) => {
+      if (readOnlyRef.current) return;
+      isDirtyRef.current = true;
+      if (serializeTimerRef.current) clearTimeout(serializeTimerRef.current);
+      serializeTimerRef.current = setTimeout(() => {
+        serializeTimerRef.current = null;
+        if (!isDirtyRef.current || readOnlyRef.current) return;
+        isDirtyRef.current = false;
+        const md = serializeEditorMarkdown(ed);
+        if (md !== lastEmittedContentRef.current) {
+          lastEmittedContentRef.current = md;
+          onChangeContentRef.current(md, noteIdRef.current);
+        }
+      }, 200);
+      checkLiveWikilinkQuery(ed);
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      checkLiveWikilinkQuery(ed);
+    },
+    onBlur: ({ editor: ed }) => {
+      if (serializeTimerRef.current) {
+        clearTimeout(serializeTimerRef.current);
+        serializeTimerRef.current = null;
       }
-    } else {
-      const newContent = newBlockVal;
-      setLastPropagatedContent(newContent);
-      onChangeContent(newContent);
-      setTimeout(() => {
-        textarea.focus();
-        textarea.setSelectionRange(newCursorPos, newCursorPos);
-      }, 0);
+      if (isDirtyRef.current && !readOnlyRef.current) {
+        isDirtyRef.current = false;
+        const md = serializeEditorMarkdown(ed);
+        if (md !== lastEmittedContentRef.current) {
+          lastEmittedContentRef.current = md;
+          onChangeContentRef.current(md, noteIdRef.current);
+        }
+      }
+      setSuggestionsOpen(false);
+    },
+  });
+
+  const flushPendingMarkdown = useCallback(() => {
+    if (serializeTimerRef.current) {
+      clearTimeout(serializeTimerRef.current);
+      serializeTimerRef.current = null;
     }
+    if (editor && isDirtyRef.current && !readOnlyRef.current) {
+      isDirtyRef.current = false;
+      const md = serializeEditorMarkdown(editor);
+      if (md !== lastEmittedContentRef.current) {
+        lastEmittedContentRef.current = md;
+        onChangeContentRef.current(md, noteIdRef.current);
+      }
+    }
+  }, [editor]);
+  flushPendingMarkdownRef.current = flushPendingMarkdown;
 
-    setSuggestionsOpen(false);
-  };
+  // Flush pending serialized markdown on visibility change, pagehide, or unmount.
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingMarkdown();
+    };
+    const onPageHide = () => flushPendingMarkdown();
 
-  const handleAutocompleteKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (suggestionsOpen && filteredSuggestions.length > 0) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setSelectedSuggestionIndex(prev => (prev + 1) % filteredSuggestions.length);
-        return true;
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setSelectedSuggestionIndex(prev => (prev - 1 + filteredSuggestions.length) % filteredSuggestions.length);
-        return true;
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        handleSelectNote(filteredSuggestions[selectedSuggestionIndex]);
-        return true;
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      flushPendingMarkdown();
+    };
+  }, [flushPendingMarkdown]);
+
+  // Keep editable flag synced when readOnly toggles (e.g., offline in shared vault).
+  useEffect(() => {
+    if (editor && editor.isEditable !== !readOnly) {
+      editor.setEditable(!readOnly);
+    }
+  }, [editor, readOnly]);
+
+  // Sync external title changes (e.g., AI update, WebSocket update, or note switch).
+  useEffect(() => {
+    if (title !== lastEmittedTitleRef.current) {
+      lastEmittedTitleRef.current = title;
+      setLocalTitle(title);
+    }
+  }, [title]);
+
+  // Sync external content changes (e.g., AI update, WebSocket update, or note switch).
+  useEffect(() => {
+    if (content !== lastEmittedContentRef.current) {
+      if (serializeTimerRef.current) {
+        clearTimeout(serializeTimerRef.current);
+        serializeTimerRef.current = null;
+      }
+      isDirtyRef.current = false;
+      lastEmittedContentRef.current = content;
+      setLocalRawContent(content);
+      if (editor && viewMode === 'live') {
+        editor.commands.setContent(content || '', {
+          contentType: 'markdown',
+          emitUpdate: false,
+        });
+      }
+    }
+  }, [content, editor, viewMode]);
+
+  const handleSelectNote = useCallback(
+    (noteTitle: string) => {
+      if (readOnlyRef.current) return;
+
+      if (viewMode === 'live' && editor) {
+        const { selection } = editor.state;
+        const { $from } = selection;
+        const textBefore = $from.parent.textBetween(0, $from.parentOffset, '\n', '\ufffc');
+        const lastBreak = textBefore.lastIndexOf('\n');
+        const lineBeforeCursor = textBefore.slice(lastBreak + 1);
+        const lastOpen = lineBeforeCursor.lastIndexOf('[[');
+        if (lastOpen === -1) return;
+
+        const replaceFrom = selection.from - (lineBeforeCursor.length - lastOpen);
+        const textAfter = $from.parent.textBetween($from.parentOffset, $from.parent.content.size, '\n', '\ufffc');
+        const extraClose = textAfter.startsWith(']]') ? 2 : 0;
+
+        editor
+          .chain()
+          .focus()
+          .insertContentAt({ from: replaceFrom, to: selection.from + extraClose }, `[[${noteTitle}]]`)
+          .run();
+
         setSuggestionsOpen(false);
-        return true;
+        return;
       }
+
+      const textarea = rawTextareaRef.current;
+      if (!textarea) return;
+
+      const text = textarea.value;
+      const cursorPos = textarea.selectionStart;
+      const textBeforeCursor = text.slice(0, cursorPos);
+      const lastIndex = textBeforeCursor.lastIndexOf('[[');
+      if (lastIndex === -1) return;
+
+      const textAfterCursor = text.slice(cursorPos);
+      const newTextBefore = textBeforeCursor.slice(0, lastIndex) + `[[${noteTitle}]]`;
+      const newTextAfter = textAfterCursor.startsWith(']]') ? textAfterCursor.slice(2) : textAfterCursor;
+
+      const nextRaw = newTextBefore + newTextAfter;
+      const nextCursorPos = newTextBefore.length;
+
+      setLocalRawContent(nextRaw);
+      lastEmittedContentRef.current = nextRaw;
+      onChangeContentRef.current(nextRaw, noteIdRef.current);
+      setSuggestionsOpen(false);
+
+      requestAnimationFrame(() => {
+        textarea.focus();
+        textarea.setSelectionRange(nextCursorPos, nextCursorPos);
+      });
+    },
+    [editor, viewMode]
+  );
+
+  handleSelectNoteRef.current = handleSelectNote;
+
+  const handleToggleViewMode = useCallback(() => {
+    setSuggestionsOpen(false);
+    if (viewMode === 'live') {
+      flushPendingMarkdown();
+      const currentMd = editor ? serializeEditorMarkdown(editor) : lastEmittedContentRef.current;
+      lastEmittedContentRef.current = currentMd;
+      setLocalRawContent(currentMd);
+      setViewMode('raw');
+    } else {
+      if (editor) {
+        editor.commands.setContent(localRawContent || '', {
+          contentType: 'markdown',
+          emitUpdate: false,
+        });
+      }
+      isDirtyRef.current = false;
+      lastEmittedContentRef.current = localRawContent;
+      setViewMode('live');
     }
-    return false;
+  }, [editor, flushPendingMarkdown, localRawContent, viewMode]);
+
+  const handleRawKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (!suggestionsOpen || filteredSuggestions.length === 0) return;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setSelectedSuggestionIndex((prev) => (prev + 1) % filteredSuggestions.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setSelectedSuggestionIndex((prev) => (prev - 1 + filteredSuggestions.length) % filteredSuggestions.length);
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      handleSelectNote(filteredSuggestions[selectedSuggestionIndex] ?? filteredSuggestions[0]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setSuggestionsOpen(false);
+    }
   };
 
-  const handleBlockKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>, idx: number) => {
-    if (readOnly) return;
-    const textarea = e.currentTarget;
-
-    const isSplit = matchesKeybind(e, keybindSplitBlock);
-    const isNewLine = matchesKeybind(e, keybindNewLine);
-
-    if (isSplit) {
-      e.preventDefault();
-      const cursorPos = textarea.selectionStart;
-      const text = textarea.value;
-      const part1 = text.slice(0, cursorPos);
-      const part2 = text.slice(cursorPos);
-
-      const newBlocks = [...blocks];
-      newBlocks[idx] = part1;
-      newBlocks.splice(idx + 1, 0, part2);
-      
-      setBlocks(newBlocks);
-      const newContent = newBlocks.join('\n\n');
-      setLastPropagatedContent(newContent);
-      onChangeContent(newContent);
-      setActiveBlockIndex(idx + 1);
-      setPendingCaretPos({ index: idx + 1, position: 0 });
-    } else if (isNewLine) {
-      if (e.key !== 'Enter') {
-        e.preventDefault();
-        const cursorPos = textarea.selectionStart;
-        const text = textarea.value;
-        const newVal = text.slice(0, cursorPos) + '\n' + text.slice(cursorPos);
-        const newBlocks = [...blocks];
-        newBlocks[idx] = newVal;
-        setBlocks(newBlocks);
-        const newContent = newBlocks.join('\n\n');
-        setLastPropagatedContent(newContent);
-        onChangeContent(newContent);
-        setPendingCaretPos({ index: idx, position: cursorPos + 1 });
-      }
-    } else if (e.key === 'Backspace' && textarea.selectionStart === 0 && textarea.selectionEnd === 0) {
-      if (idx > 0) {
-        e.preventDefault();
-        const prevBlockText = blocks[idx - 1];
-        const currentBlockText = textarea.value;
-        
-        const newBlocks = [...blocks];
-        newBlocks[idx - 1] = prevBlockText + currentBlockText;
-        newBlocks.splice(idx, 1);
-        
-        setBlocks(newBlocks);
-        const newContent = newBlocks.join('\n\n');
-        setLastPropagatedContent(newContent);
-        onChangeContent(newContent);
-        setActiveBlockIndex(idx - 1);
-        setPendingCaretPos({ index: idx - 1, position: prevBlockText.length });
-      }
-    } else if (e.key === 'ArrowUp' && textarea.selectionStart === 0) {
-      if (idx > 0) {
-        e.preventDefault();
-        setActiveBlockIndex(idx - 1);
-        setPendingCaretPos({ index: idx - 1, position: blocks[idx - 1].length });
-      }
-    } else if (e.key === 'ArrowDown' && textarea.selectionStart === textarea.value.length) {
-      if (idx < blocks.length - 1) {
-        e.preventDefault();
-        setActiveBlockIndex(idx + 1);
-        setPendingCaretPos({ index: idx + 1, position: 0 });
-      }
+  const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (readOnly || viewMode !== 'live' || !editor) return;
+    if (e.target === e.currentTarget) {
+      editor.commands.focus('end');
     }
   };
 
   return (
-    <div className={`flex flex-col h-full w-full bg-obsidian-bg text-obsidian-text transition-all duration-200 ${isFocused ? 'ring-1 ring-inset ring-obsidian-accent/50 bg-obsidian-sidebar/20' : ''}`}>
-      {/* Header: Title + View Toggles */}
-      <div className="flex items-center gap-4 p-4 md:p-8 pb-4 border-b border-obsidian-border/50 bg-black/10">
+    <div
+      className={`flex flex-col h-full w-full bg-obsidian-bg text-obsidian-text transition-colors duration-150 ${
+        isFocused ? 'ring-1 ring-inset ring-obsidian-accent/50 bg-obsidian-sidebar/20' : ''
+      }`}
+    >
+      {/* Header: Title + Subtle Save Status + View Toggles */}
+      <div className="flex items-center gap-3 p-4 md:px-8 md:py-5 border-b border-obsidian-border/50 bg-black/10">
         <input
           type="text"
-          value={title}
-          onChange={(e) => onChangeTitle(e.target.value)}
+          value={localTitle}
+          onChange={(e) => {
+            const val = e.target.value;
+            setLocalTitle(val);
+            lastEmittedTitleRef.current = val;
+            onChangeTitleRef.current(val, noteIdRef.current);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              if (viewMode === 'live') {
+                editor?.commands.focus('start');
+              } else {
+                rawTextareaRef.current?.focus();
+              }
+            }
+          }}
           placeholder="Untitled Note"
           className="flex-1 bg-transparent text-2xl md:text-4xl font-bold focus:outline-none placeholder-gray-700 min-w-0"
           readOnly={readOnly}
         />
 
-        <div className="flex items-center gap-1">
-          {/* Raw Text toggle */}
+        {saveStatus !== 'saved' && (
+          <span
+            className={`text-[11px] font-medium px-2 py-0.5 rounded-full whitespace-nowrap ${
+              saveStatus === 'offline'
+                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                : 'text-gray-400'
+            }`}
+          >
+            {saveStatus === 'offline' ? 'Saved offline' : 'Saving…'}
+          </span>
+        )}
+
+        <div className="flex items-center gap-1 flex-shrink-0">
+          {/* Raw Markdown Toggle */}
           <button
-            onClick={() => setViewMode(viewMode === 'raw' ? 'live' : 'raw')}
-            className={`p-2 rounded transition-all duration-150 ${
+            onClick={handleToggleViewMode}
+            className={`p-2 rounded transition-colors ${
               viewMode === 'raw'
                 ? 'text-obsidian-accent bg-obsidian-accent/15 hover:bg-obsidian-accent/25'
                 : 'text-gray-400 hover:text-white hover:bg-white/10'
             }`}
-            title={viewMode === 'raw' ? 'Switch to Live Preview' : 'Switch to Raw Text View'}
+            title={viewMode === 'raw' ? 'Switch to Live Editor' : 'Switch to Raw Markdown'}
           >
             <Code className="w-5 h-5" />
           </button>
@@ -435,7 +634,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           {onSplit && (
             <button
               onClick={onSplit}
-              className="p-2 ml-2 rounded transition-all duration-150 text-gray-400 hover:text-white hover:bg-white/10"
+              className="p-2 ml-1 rounded transition-colors text-gray-400 hover:text-white hover:bg-white/10"
               title="Split Note View"
             >
               <SplitSquareHorizontal className="w-5 h-5" />
@@ -446,7 +645,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           {showCloseButton && onClosePane && (
             <button
               onClick={onClosePane}
-              className="p-2 ml-1 rounded transition-all duration-150 text-gray-400 hover:text-red-400 hover:bg-red-500/10"
+              className="p-2 ml-1 rounded transition-colors text-gray-400 hover:text-red-400 hover:bg-red-500/10"
               title="Close Pane"
             >
               <X className="w-5 h-5" />
@@ -457,8 +656,12 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
           {onToggleAIPane && (
             <button
               onClick={onToggleAIPane}
-              className={`p-2 ml-2 rounded transition-all duration-150 ${aiPaneOpen ? 'text-obsidian-accent bg-obsidian-accent/15 hover:bg-obsidian-accent/25' : 'text-gray-400 hover:text-white hover:bg-white/10'} ${disableAIToggle ? 'opacity-30 cursor-not-allowed' : ''}`}
-              title={disableAIToggle ? "AI is disabled in split view" : "AI Assistant"}
+              className={`p-2 ml-1 rounded transition-colors ${
+                aiPaneOpen
+                  ? 'text-obsidian-accent bg-obsidian-accent/15 hover:bg-obsidian-accent/25'
+                  : 'text-gray-400 hover:text-white hover:bg-white/10'
+              } ${disableAIToggle ? 'opacity-30 cursor-not-allowed' : ''}`}
+              title={disableAIToggle ? 'AI is disabled in split view' : 'AI Assistant'}
               disabled={disableAIToggle}
             >
               <Bot className="w-5 h-5" />
@@ -468,151 +671,60 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       </div>
 
       {/* Content Area */}
-      <div className="flex-1 overflow-auto relative">
-        {/* ── Raw Text Mode ── */}
-        {viewMode === 'raw' && (
+      <div
+        ref={scrollContainerRef}
+        onClick={handleContainerClick}
+        className="flex-1 overflow-y-auto relative editor-scroll-area"
+      >
+        {viewMode === 'raw' ? (
           <textarea
-            value={content}
+            ref={rawTextareaRef}
+            value={localRawContent}
             onChange={(e) => {
-              onChangeContent(e.target.value);
-              checkWikilinkQuery(e.currentTarget);
+              const val = e.target.value;
+              setLocalRawContent(val);
+              lastEmittedContentRef.current = val;
+              onChangeContentRef.current(val, noteIdRef.current);
+              checkRawWikilinkQuery(e.currentTarget);
             }}
-            onClick={(e) => checkWikilinkQuery(e.currentTarget)}
-            onKeyUp={(e) => checkWikilinkQuery(e.currentTarget)}
-            onKeyDown={(e) => handleAutocompleteKeyDown(e)}
+            onClick={(e) => checkRawWikilinkQuery(e.currentTarget)}
+            onKeyUp={(e) => checkRawWikilinkQuery(e.currentTarget)}
+            onKeyDown={handleRawKeyDown}
+            onBlur={() => setSuggestionsOpen(false)}
             placeholder="Raw markdown source..."
             className="w-full h-full p-4 md:p-8 bg-transparent resize-none focus:outline-none text-base md:text-lg leading-relaxed font-mono text-gray-300"
             spellCheck={false}
             readOnly={readOnly}
           />
-        )}
-
-        {/* ── Live Preview Block Editor ── */}
-        {viewMode === 'live' && (
-          <div className="w-full h-full p-4 md:p-8 overflow-y-auto prose prose-invert prose-lg max-w-none prose-headings:font-bold prose-h1:text-3xl prose-a:text-obsidian-accent prose-code:text-pink-500 prose-pre:bg-obsidian-sidebar prose-pre:border prose-pre:border-obsidian-border pb-32">
-            {blocks.map((block, idx) => (
-              <div key={idx} className="relative block-markdown-container mb-2 group min-h-[1.5em]">
-                {activeBlockIndex === idx ? (
-                  <>
-                    <textarea
-                      id={`block-textarea-${idx}`}
-                      value={block}
-                      onChange={(e) => {
-                        handleBlockChange(idx, e.target.value);
-                        checkWikilinkQuery(e.currentTarget);
-                      }}
-                      onInput={(e) => {
-                        e.currentTarget.style.height = 'auto';
-                        e.currentTarget.style.height = `${e.currentTarget.scrollHeight}px`;
-                      }}
-                      onBlur={() => {
-                        if (isOverSuggestionsRef.current) return;
-                        setTimeout(() => setActiveBlockIndex(null), 150);
-                      }}
-                      onKeyDown={(e) => {
-                        const handled = handleAutocompleteKeyDown(e);
-                        if (!handled) handleBlockKeyDown(e, idx);
-                      }}
-                      onClick={(e) => checkWikilinkQuery(e.currentTarget)}
-                      onKeyUp={(e) => checkWikilinkQuery(e.currentTarget)}
-                      className="w-full bg-transparent resize-none focus:outline-none text-base md:text-lg leading-relaxed font-mono text-gray-300 overflow-hidden"
-                      spellCheck={false}
-                      readOnly={readOnly}
-                    />
-                    {/* Visual tooltip cue when editing a block */}
-                    <div className="absolute -bottom-5 right-2 text-[10px] text-gray-500 bg-obsidian-bg/90 px-2 py-1 rounded border border-white/5 opacity-80 pointer-events-none z-10 whitespace-nowrap shadow-sm">
-                      <span className="font-bold text-gray-400">{keybindSplitBlock}</span> to split · <span className="font-bold text-gray-400">{keybindNewLine}</span> for newline
-                    </div>
-                  </>
-                ) : (
-                  <div
-                    className={`min-h-[1.5em] cursor-text rounded-lg transition-all ${readOnly ? '' : 'hover:bg-white/[0.02] p-1 -mx-1'}`}
-                    onClick={(e) => {
-                      if (readOnly) return;
-                      const target = e.target as HTMLElement;
-                      if (target.tagName === 'A' || target.tagName === 'INPUT' || target.closest('a') || target.closest('input')) {
-                        return;
-                      }
-                      setActiveBlockIndex(idx);
-                    }}
-                  >
-                    {!block.trim() ? (
-                      <div className="h-[1.5em] w-full" />
-                    ) : (
-                      <ReactMarkdown 
-                        remarkPlugins={[remarkGfm]}
-                        components={{
-                          input: ({ node, ...props }) => {
-                            if (props.type === 'checkbox') {
-                              return (
-                                <input
-                                  {...props}
-                                  disabled={false}
-                                  className="cursor-pointer appearance-none w-4 h-4 rounded border-2 border-obsidian-border bg-transparent checked:bg-obsidian-accent checked:border-obsidian-accent relative flex-shrink-0 transition-all checked:after:content-['✓'] checked:after:text-white checked:after:absolute checked:after:-top-1 checked:after:left-[1px] checked:after:text-xs"
-                                  onChange={(e) => {
-                                    const container = e.target.closest('.block-markdown-container');
-                                    if (container) {
-                                      const checkboxes = Array.from(container.querySelectorAll('input[type="checkbox"]'));
-                                      const checkboxIndex = checkboxes.indexOf(e.target);
-                                      if (checkboxIndex !== -1) {
-                                        handleCheckboxToggle(idx, checkboxIndex);
-                                      }
-                                    }
-                                  }}
-                                />
-                              );
-                            }
-                            return <input {...props} />;
-                          }
-                        }}
-                      >
-                        {block}
-                      </ReactMarkdown>
-                    )}
-                  </div>
-                )}
-              </div>
-            ))}
-            {/* Invisible spacer at bottom to click and create a new block */}
-            {!readOnly && (
-              <div 
-                className="h-32 w-full cursor-text"
-                onClick={() => {
-                  if (blocks[blocks.length - 1] === '') {
-                    setActiveBlockIndex(blocks.length - 1);
-                  } else {
-                    const newBlocks = [...blocks, ''];
-                    setBlocks(newBlocks);
-                    const newContent = newBlocks.join('\n\n');
-                    setLastPropagatedContent(newContent);
-                    onChangeContent(newContent);
-                    setActiveBlockIndex(newBlocks.length - 1);
-                  }
-                }}
-              />
-            )}
+        ) : (
+          <div className="netherite-editor w-full min-h-full p-4 md:p-8 pb-32" onClick={handleContainerClick}>
+            <EditorContent editor={editor} />
           </div>
         )}
 
-        {/* ── Autocomplete Suggestions Dropdown ── */}
+        {/* Wiki-link Autocomplete Dropdown */}
         {suggestionsOpen && filteredSuggestions.length > 0 && (
           <div
-            onMouseEnter={() => { isOverSuggestionsRef.current = true; }}
-            onMouseLeave={() => { isOverSuggestionsRef.current = false; }}
-            className="absolute z-50 bg-obsidian-sidebar/95 backdrop-blur-md border border-white/10 rounded-lg shadow-[0_10px_25px_-5px_rgba(0,0,0,0.5),0_8px_10px_-6px_rgba(0,0,0,0.5)] flex flex-col p-1 min-w-[180px] max-w-[300px] max-h-[200px] overflow-y-auto animate-in fade-in slide-in-from-top-2 duration-150"
+            onMouseDown={(e) => e.preventDefault()}
+            className="absolute z-50 bg-[#1e1833] border border-white/15 rounded-lg shadow-2xl flex flex-col p-1 min-w-[200px] max-w-[280px] max-h-[200px] overflow-y-auto"
             style={{
               top: suggestionsCoords.top,
               left: suggestionsCoords.left,
+              transform: suggestionsCoords.openUpwards ? 'translateY(-100%)' : undefined,
             }}
           >
             {filteredSuggestions.map((suggestion, idx) => (
               <div
                 key={suggestion}
-                onClick={() => handleSelectNote(suggestion)}
-                className={`
-                  px-3 py-2 text-sm rounded cursor-pointer transition-colors break-words
-                  ${idx === selectedSuggestionIndex ? 'bg-obsidian-accent text-white font-medium shadow-sm' : 'text-gray-300 hover:bg-white/10'}
-                `}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  handleSelectNote(suggestion);
+                }}
+                className={`px-3 py-2 text-sm rounded cursor-pointer transition-colors break-words ${
+                  idx === selectedSuggestionIndex
+                    ? 'bg-obsidian-accent text-white font-medium'
+                    : 'text-gray-300 hover:bg-white/10'
+                }`}
               >
                 {suggestion}
               </div>
@@ -624,4 +736,4 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   );
 };
 
-export default MarkdownEditor;
+export default React.memo(MarkdownEditor);

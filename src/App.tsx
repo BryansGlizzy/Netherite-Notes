@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, Suspense } from 'react';
 import {
   FileText,
   Settings,
@@ -22,18 +22,61 @@ import {
 } from 'lucide-react';
 import { User, Group, Note, ViewMode, Command, ActiveUser } from './types';
 import * as db from './services/storage';
-import GraphView from './components/GraphView';
 import MarkdownEditor from './components/MarkdownEditor';
 import CommandPalette from './components/CommandPalette';
-import AIPane from './components/AIPane';
 import { URL_TOKENS } from './lib/urlTokens';
+import { useNotePersistence } from './hooks/useNotePersistence';
 
 import SimpleModal from './components/modals/SimpleModal';
 import AuthScreen from './components/auth/AuthScreen';
-import TokenManagementModal from './components/modals/TokenManagementModal';
-import VaultSettingsModal from './components/modals/VaultSettingsModal';
-import AccountSettingsModal from './components/modals/AccountSettingsModal';
-import AdminPanelModal from './components/modals/AdminPanelModal';
+
+const GraphView = React.lazy(() => import('./components/GraphView'));
+const AIPane = React.lazy(() => import('./components/AIPane'));
+const VaultSettingsModal = React.lazy(() => import('./components/modals/VaultSettingsModal'));
+const AccountSettingsModal = React.lazy(() => import('./components/modals/AccountSettingsModal'));
+const AdminPanelModal = React.lazy(() => import('./components/modals/AdminPanelModal'));
+
+interface SidebarNoteItemProps {
+  noteId: string;
+  title: string;
+  isBookmarked?: boolean;
+  isSelected: boolean;
+  isReadOnlyOffline: boolean;
+  onSelect: (id: string) => void;
+  onDelete: (id: string) => void;
+}
+
+const SidebarNoteItem = React.memo<SidebarNoteItemProps>(
+  ({ noteId, title, isBookmarked, isSelected, isReadOnlyOffline, onSelect, onDelete }) => (
+    <div
+      onClick={() => onSelect(noteId)}
+      className={`group flex items-center px-3 py-2 rounded-lg cursor-pointer text-sm mb-1 transition-colors ${
+        isSelected
+          ? 'bg-obsidian-accent/30 text-white shadow-md border border-obsidian-accent/50 box-border'
+          : 'text-gray-400 hover:bg-white/10 hover:text-gray-200 border border-transparent'
+      }`}
+    >
+      <FileText className="w-3 h-3 mr-2 opacity-70 flex-shrink-0" />
+      <span className="truncate flex-1">{title || 'Untitled'}</span>
+      {isBookmarked && <Bookmark className="w-3 h-3 ml-2 text-yellow-500 fill-yellow-500/20 flex-shrink-0" />}
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isReadOnlyOffline) return;
+          if (window.confirm('Delete note?')) onDelete(noteId);
+        }}
+        className={`opacity-0 group-hover:opacity-100 p-1 transition-opacity ${
+          isReadOnlyOffline ? 'text-gray-700 cursor-not-allowed' : 'text-gray-500 hover:text-red-400'
+        }`}
+        title={isReadOnlyOffline ? 'Cannot delete offline' : 'Delete Note'}
+        disabled={isReadOnlyOffline}
+      >
+        <Trash2 className="w-3 h-3" />
+      </button>
+    </div>
+  )
+);
 
 // --- Main App Component ---
 
@@ -85,13 +128,23 @@ const App: React.FC = () => {
   const importFileRef = useRef<HTMLInputElement>(null);
   
   const [isLoading, setIsLoading] = useState(true);
-  const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 767px)').matches : false
+  );
   const [isOnline, setIsOnline] = useState(navigator.onLine);
 
+  // Single matchMedia listener so mobile virtual keyboard height changes never trigger spurious re-renders.
   useEffect(() => {
-    const handleResize = () => setIsMobile(window.innerWidth < 768);
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    const mq = window.matchMedia('(max-width: 767px)');
+    const handleChange = (e: MediaQueryListEvent) => {
+      setIsMobile(e.matches);
+      if (!e.matches) {
+        setSidebarOpen(true);
+      }
+    };
+    setIsMobile(mq.matches);
+    mq.addEventListener('change', handleChange);
+    return () => mq.removeEventListener('change', handleChange);
   }, []);
 
   useEffect(() => {
@@ -100,7 +153,7 @@ const App: React.FC = () => {
       await db.sync();
       // Reload notes to get fresh server data
       if (currentGroupId) {
-        db.fetchNotes(currentGroupId).then(notes => setNotes(notes)).catch(() => {});
+        db.fetchNotes(currentGroupId).then(fetched => setNotes(fetched)).catch(() => {});
       }
     };
     const handleOffline = () => setIsOnline(false);
@@ -117,21 +170,18 @@ const App: React.FC = () => {
     };
   }, [currentGroupId]);
 
-  // Mobile Detection
-  useEffect(() => {
-    const handleResize = () => {
-      const mobile = window.innerWidth < 768;
-      setIsMobile(mobile);
-      if (!mobile && !sidebarOpen) {
-          setSidebarOpen(true); // Auto-open sidebar on desktop if it was closed
-      }
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [sidebarOpen]);
-  
   // WebSocket Ref
   const ws = useRef<WebSocket | null>(null);
+
+  // Latest state refs for callbacks and gestures
+  const notesRef = useRef(notes);
+  notesRef.current = notes;
+  const currentNoteIdRef = useRef(currentNoteId);
+  currentNoteIdRef.current = currentNoteId;
+  const secondaryNoteIdRef = useRef(secondaryNoteId);
+  secondaryNoteIdRef.current = secondaryNoteId;
+  const activePaneRef = useRef(activePane);
+  activePaneRef.current = activePane;
 
   // Touch tracking refs for swipe gesture (refs avoid re-renders during the swipe)
   const touchStartX = useRef<number | null>(null);
@@ -145,17 +195,30 @@ const App: React.FC = () => {
       viewStateRef.current = { viewMode, focusedNoteId };
   }, [viewMode, focusedNoteId]);
 
+  // Modal State
+  const [modalState, setModalState] = useState<ModalState | null>(null);
+
+  const anyModalOpen =
+    vaultSettingsOpen ||
+    settingsModalOpen ||
+    adminModalOpen ||
+    splitModalOpen ||
+    commandPaletteOpen ||
+    !!modalState;
+
   // Mobile swipe gestures: Right-swipe to open, Left-swipe to close
   useEffect(() => {
     if (!isMobile) return;   // desktop: never attach
 
     const SWIPE_THRESHOLD = 40; // minimum px of horizontal travel
-    const EDGE_ZONE       = 60; // swipe must start within this many px of left edge to open
+    const EDGE_ZONE       = 28; // tight left-edge zone so text selection doesn't open sidebar
     const ANGLE_LIMIT     = 50; // degrees — steeper angles are treated as vertical scroll
 
     const onTouchStart = (e: TouchEvent) => {
+      if (anyModalOpen) return;
+      if (window.getSelection()?.toString()) return;
       const t = e.touches[0];
-      // If closed, only allow starting from the edge
+      // If closed, only allow starting from the tight left edge
       if (!sidebarOpen && t.clientX > EDGE_ZONE) return;
       
       touchStartX.current = t.clientX;
@@ -172,6 +235,8 @@ const App: React.FC = () => {
       swipeInProgress.current = false;
       touchStartX.current = null;
       touchStartY.current = null;
+
+      if (window.getSelection()?.toString()) return;
 
       const adx = Math.abs(dx);
       const ady = Math.abs(dy);
@@ -202,10 +267,7 @@ const App: React.FC = () => {
       document.removeEventListener('touchend',   onTouchEnd, { capture: true });
       document.removeEventListener('touchcancel', onTouchCancel, { capture: true });
     };
-  }, [isMobile, sidebarOpen]);
-
-  // Modal State
-  const [modalState, setModalState] = useState<ModalState | null>(null);
+  }, [isMobile, sidebarOpen, anyModalOpen]);
 
   // PWA Install Prompt State
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
@@ -400,21 +462,30 @@ const App: React.FC = () => {
 
 
   // Actions
-  const handleLogout = () => {
+  const broadcast = useCallback((type: string, payload: any) => {
+      if (ws.current && ws.current.readyState === WebSocket.OPEN) {
+          ws.current.send(JSON.stringify({ type, ...payload }));
+      }
+  }, []);
+
+  const { saveStatus, scheduleUpdate, flushNote, flushAll, discardNote } = useNotePersistence({
+    notesRef,
+    setNotes,
+    broadcast,
+    isOnline,
+  });
+
+  const handleLogout = useCallback(() => {
+    flushAll({ keepalive: true });
     void db.purgeLocalData();
     setUser(null);
     setCurrentGroupId(null);
     setCurrentNoteId(null);
-  };
-
-  const broadcast = (type: string, payload: any) => {
-      if (ws.current && ws.current.readyState === WebSocket.OPEN) {
-          ws.current.send(JSON.stringify({ type, ...payload }));
-      }
-  };
+  }, [flushAll]);
 
   const createNote = useCallback(async () => {
     if (!currentGroupId) return;
+    flushAll();
     
     const newNote: Note = {
       id: db.generateUUID(),
@@ -430,6 +501,7 @@ const App: React.FC = () => {
       setNotes(prev => [newNote, ...prev]);
       setCurrentNoteId(newNote.id);
       setViewMode(ViewMode.EDITOR);
+      if (isMobile) setSidebarOpen(false);
       
       // Save and Broadcast
       await db.saveNote(newNote);
@@ -437,15 +509,19 @@ const App: React.FC = () => {
     } catch (e) {
       console.error("Failed to create note", e);
     }
-  }, [currentGroupId]);
+  }, [currentGroupId, flushAll, broadcast, isMobile]);
 
-  const deleteNote = async (id: string) => {
-    const prevNotes = [...notes];
+  const deleteNote = useCallback(async (id: string) => {
+    discardNote(id);
+    const prevNotes = [...notesRef.current];
     try {
       // Optimistic
       setNotes(prev => prev.filter(n => n.id !== id));
-      if (currentNoteId === id) {
+      if (currentNoteIdRef.current === id) {
         setCurrentNoteId(null);
+      }
+      if (secondaryNoteIdRef.current === id) {
+        setSecondaryNoteId(null);
       }
       // Save and Broadcast
       await db.deleteNote(id);
@@ -454,31 +530,17 @@ const App: React.FC = () => {
       console.error("Failed to delete", e);
       setNotes(prevNotes);
     }
-  };
+  }, [broadcast, discardNote]);
 
-  const deleteCurrentNote = async () => {
+  const deleteCurrentNote = useCallback(async () => {
     if (focusedNoteId) {
       await deleteNote(focusedNoteId);
     }
-  };
+  }, [deleteNote, focusedNoteId]);
 
-  const updateNote = async (id: string, updates: Partial<Note>) => {
-    const note = notes.find(n => n.id === id);
-    if (note) {
-      // Optimistic
-      const updatedNote = { ...note, ...updates, updatedAt: Date.now() };
-      setNotes(prev => prev.map(n => n.id === id ? updatedNote : n));
-      
-      // Broadcast live (Fire and forget, we save to DB below)
-      broadcast('UPDATE', { note: updatedNote });
-
-      try {
-        await db.updateNote(id, updatedNote);
-      } catch (e) {
-        console.error("Update failed", e);
-      }
-    }
-  };
+  const updateNote = useCallback((id: string, updates: Partial<Note>, opts?: { immediate?: boolean }) => {
+    scheduleUpdate(id, updates, opts);
+  }, [scheduleUpdate]);
 
   const handleJoinGroup = async (code?: string) => {
     const vaultCode = code || joinVaultId;
@@ -530,6 +592,7 @@ const App: React.FC = () => {
   // --- Vault Export ---
   const handleExportVault = async () => {
     if (!currentGroup || !user) return;
+    flushAll();
     try {
       const data = await db.exportVault(currentGroup.id);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -654,14 +717,14 @@ const App: React.FC = () => {
   // Commands definition
   const commands: Command[] = useMemo(() => [
     { id: 'new-note', label: 'Create New Note', action: createNote, shortcut: 'Ctrl+N' },
-    { id: 'graph-view', label: 'Open Graph View', action: () => setViewMode(ViewMode.GRAPH), shortcut: 'Ctrl+G' },
+    { id: 'graph-view', label: 'Open Graph View', action: () => { flushAll(); setViewMode(ViewMode.GRAPH); }, shortcut: 'Ctrl+G' },
     { id: 'editor-view', label: 'Open Editor', action: () => setViewMode(ViewMode.EDITOR), shortcut: 'Ctrl+E' },
     { id: 'delete-note', label: 'Delete Current Note', action: deleteCurrentNote },
     { id: 'create-vault', label: 'Create New Vault', action: openCreateVaultModal },
     { id: 'rename-vault', label: 'Rename Current Vault', action: openRenameVaultModal },
     { id: 'logout', label: 'Log Out', action: handleLogout },
-    { id: 'toggle-sidebar', label: 'Toggle Sidebar', action: () => setSidebarOpen(!sidebarOpen), shortcut: 'Ctrl+B' },
-  ], [createNote, openCreateVaultModal, openRenameVaultModal, deleteCurrentNote, sidebarOpen, currentGroup]);
+    { id: 'toggle-sidebar', label: 'Toggle Sidebar', action: () => setSidebarOpen(prev => !prev), shortcut: 'Ctrl+B' },
+  ], [createNote, flushAll, deleteCurrentNote, handleLogout, currentGroup]);
 
   // Global Shortcuts
   useEffect(() => {
@@ -691,20 +754,90 @@ const App: React.FC = () => {
       });
   }, [notes, searchQuery]);
 
-  const handleSplit = () => {
-    if (!secondaryNoteId && currentNoteId) {
+  // Keep noteTitles array reference stable while editing body content.
+  const noteTitlesKey = useMemo(
+    () => notes.map(n => `${n.id}:${n.title}`).join('\n'),
+    [notes]
+  );
+  const noteTitles = useMemo(
+    () => notes.map(n => n.title).filter(Boolean),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [noteTitlesKey]
+  );
+
+  const handleSelectSidebarNote = useCallback((noteId: string) => {
+    const prevId = activePaneRef.current === 'secondary' && secondaryNoteIdRef.current
+      ? secondaryNoteIdRef.current
+      : currentNoteIdRef.current;
+    if (prevId && prevId !== noteId) {
+      flushNote(prevId);
+    }
+    if (activePaneRef.current === 'secondary' && secondaryNoteIdRef.current) {
+      setSecondaryNoteId(noteId);
+    } else {
+      setCurrentNoteId(noteId);
+    }
+    setViewMode(ViewMode.EDITOR);
+    if (isMobile) setSidebarOpen(false);
+  }, [flushNote, isMobile]);
+
+  const handleOpenNoteByTitle = useCallback((targetTitle: string): boolean => {
+    const lower = targetTitle.trim().toLowerCase();
+    const target = notesRef.current.find(n => n.title.trim().toLowerCase() === lower);
+    if (!target) return false;
+    handleSelectSidebarNote(target.id);
+    return true;
+  }, [handleSelectSidebarNote]);
+
+  const handleGraphNodeClick = useCallback((id: string) => {
+    if (activePaneRef.current === 'secondary' && secondaryNoteIdRef.current) {
+      setSecondaryNoteId(id);
+    } else {
+      setCurrentNoteId(id);
+    }
+    setViewMode(ViewMode.EDITOR);
+  }, []);
+
+  const handlePrimaryTitleChange = useCallback((newTitle: string, noteId?: string) => {
+    const id = noteId ?? currentNoteIdRef.current;
+    if (id) scheduleUpdate(id, { title: newTitle });
+  }, [scheduleUpdate]);
+
+  const handlePrimaryContentChange = useCallback((newContent: string, noteId?: string) => {
+    const id = noteId ?? currentNoteIdRef.current;
+    if (id) scheduleUpdate(id, { content: newContent });
+  }, [scheduleUpdate]);
+
+  const handleSecondaryTitleChange = useCallback((newTitle: string, noteId?: string) => {
+    const id = noteId ?? secondaryNoteIdRef.current;
+    if (id) scheduleUpdate(id, { title: newTitle });
+  }, [scheduleUpdate]);
+
+  const handleSecondaryContentChange = useCallback((newContent: string, noteId?: string) => {
+    const id = noteId ?? secondaryNoteIdRef.current;
+    if (id) scheduleUpdate(id, { content: newContent });
+  }, [scheduleUpdate]);
+
+  const handleToggleAIPane = useCallback(() => {
+    setAiPaneOpen(prev => !prev);
+  }, []);
+
+  const handleSplit = useCallback(() => {
+    if (!secondaryNoteIdRef.current && currentNoteIdRef.current) {
       setSplitModalOpen(true);
     }
-  };
+  }, []);
 
-  const handleClosePane = (pane: 'primary' | 'secondary') => {
+  const handleClosePane = useCallback((pane: 'primary' | 'secondary') => {
     if (pane === 'secondary') {
+      if (secondaryNoteIdRef.current) flushNote(secondaryNoteIdRef.current);
       setSecondaryNoteId(null);
       setActivePane('primary');
       setActiveMobileTab('primary');
     } else {
-      if (secondaryNoteId) {
-        setCurrentNoteId(secondaryNoteId);
+      if (currentNoteIdRef.current) flushNote(currentNoteIdRef.current);
+      if (secondaryNoteIdRef.current) {
+        setCurrentNoteId(secondaryNoteIdRef.current);
         setSecondaryNoteId(null);
         setActivePane('primary');
         setActiveMobileTab('primary');
@@ -712,7 +845,10 @@ const App: React.FC = () => {
         setCurrentNoteId(null);
       }
     }
-  };
+  }, [flushNote]);
+
+  const handleClosePrimaryPane = useCallback(() => handleClosePane('primary'), [handleClosePane]);
+  const handleCloseSecondaryPane = useCallback(() => handleClosePane('secondary'), [handleClosePane]);
 
   if (isLoading && !user) {
       return <div className="h-screen w-screen bg-obsidian-bg flex items-center justify-center text-obsidian-text">
@@ -727,7 +863,7 @@ const App: React.FC = () => {
   return (
     <div className="flex h-[100dvh] w-screen bg-transparent text-obsidian-text overflow-hidden fixed inset-0" style={{ touchAction: 'pan-y' }}>
       {(notice || (user.email && user.emailVerified === false)) && (
-        <div className={`fixed top-0 inset-x-0 z-[60] px-4 py-2 text-sm flex items-center justify-center gap-3 ${notice ? (notice.ok ? 'bg-emerald-700/90' : 'bg-red-700/90') : 'bg-amber-600/90'} text-white backdrop-blur`}>
+        <div className={`fixed top-0 inset-x-0 z-[60] px-4 py-2 text-sm flex items-center justify-center gap-3 ${notice ? (notice.ok ? 'bg-emerald-700/95' : 'bg-red-700/95') : 'bg-amber-600/95'} text-white`}>
           {notice ? (
             <>
               <span>{notice.message}</span>
@@ -749,15 +885,24 @@ const App: React.FC = () => {
         </div>
       )}
 
+      {/* Mobile Sidebar Backdrop */}
+      {isMobile && sidebarOpen && (
+        <div
+          className="fixed inset-0 bg-black/50 z-30"
+          onClick={() => setSidebarOpen(false)}
+          aria-hidden="true"
+        />
+      )}
 
-      
       {/* --- Sidebar --- */}
       <div 
-        className={`
-          ${sidebarOpen ? (isMobile ? 'w-full' : 'w-64') : 'w-0 overflow-hidden'} 
-          h-full flex-shrink-0 bg-obsidian-sidebar/40 backdrop-blur-2xl border-r border-obsidian-border/50 
-          transition-all duration-300 flex flex-col shadow-xl z-20
-        `}
+        className={
+          isMobile
+            ? `fixed inset-y-0 left-0 w-[85vw] max-w-[320px] z-40 h-full bg-[#171326] border-r border-obsidian-border/50 flex flex-col shadow-2xl transform transition-transform duration-200 ease-out will-change-transform ${
+                sidebarOpen ? 'translate-x-0' : '-translate-x-full pointer-events-none'
+              }`
+            : `${sidebarOpen ? 'w-64' : 'w-0 overflow-hidden'} h-full flex-shrink-0 bg-[#171326] border-r border-obsidian-border/50 transition-[width] duration-200 flex flex-col shadow-xl z-20`
+        }
       >
         {/* Vault Switcher & Creator */}
         <div className="p-3 border-b border-obsidian-border/50 space-y-2">
@@ -766,7 +911,7 @@ const App: React.FC = () => {
                     tabIndex={0}
                     onBlur={() => setTimeout(() => setIsVaultDropdownOpen(false), 150)}
                     onClick={() => setIsVaultDropdownOpen(!isVaultDropdownOpen)}
-                    className="flex items-center space-x-2 flex-1 min-w-0 bg-obsidian-bg/30 backdrop-blur-md rounded-lg border border-obsidian-border/50 hover:border-obsidian-accent/50 transition-colors shadow-inner cursor-pointer relative"
+                    className="flex items-center space-x-2 flex-1 min-w-0 bg-obsidian-bg/60 rounded-lg border border-obsidian-border/50 hover:border-obsidian-accent/50 transition-colors shadow-inner cursor-pointer relative"
                 >
                     <Box className="w-4 h-4 text-obsidian-accent flex-shrink-0 ml-2" />
                     <div className="bg-transparent text-sm font-bold w-full p-2 truncate select-none text-gray-200 flex items-center justify-between">
@@ -776,7 +921,7 @@ const App: React.FC = () => {
                     
                     {/* Custom Dropdown Overlays */}
                     {isVaultDropdownOpen && (
-                        <div className="absolute top-full left-0 mt-2 w-full bg-obsidian-sidebar/90 backdrop-blur-3xl border border-obsidian-border/50 rounded-lg shadow-2xl z-50 overflow-hidden max-h-60 overflow-y-auto">
+                        <div className="absolute top-full left-0 mt-2 w-full bg-[#1e1833] border border-obsidian-border/60 rounded-lg shadow-2xl z-50 overflow-hidden max-h-60 overflow-y-auto">
                             {groups.map(g => (
                                 <div 
                                     key={g.id} 
@@ -785,6 +930,7 @@ const App: React.FC = () => {
                                         e.stopPropagation();
                                         setIsVaultDropdownOpen(false);
                                         if(g.id === currentGroupId) return;
+                                        flushAll();
                                         setCurrentNoteId(null);
                                         setSecondaryNoteId(null);
                                         setNotes([]); 
@@ -882,6 +1028,7 @@ const App: React.FC = () => {
                 <button 
                     className={`p-1 hover:text-white ${viewMode === ViewMode.GRAPH ? 'text-obsidian-accent' : ''}`}
                     onClick={() => {
+                        flushAll();
                         setViewMode(ViewMode.GRAPH);
                         if (isMobile) setSidebarOpen(false);
                     }}
@@ -912,39 +1059,16 @@ const App: React.FC = () => {
                     <div className="flex justify-center p-4"><Loader2 className="w-4 h-4 animate-spin text-gray-500" /></div>
                 ) : (
                     filteredNotes.map(note => (
-                        <div 
+                        <SidebarNoteItem
                             key={note.id}
-                            onClick={() => {
-                                if (activePane === 'secondary' && secondaryNoteId) {
-                                  setSecondaryNoteId(note.id);
-                                } else {
-                                  setCurrentNoteId(note.id);
-                                }
-                                setViewMode(ViewMode.EDITOR);
-                                if (isMobile) setSidebarOpen(false);
-                            }}
-                            className={`
-                                group flex items-center px-3 py-2 rounded-lg cursor-pointer text-sm mb-1 transition-all
-                                ${(activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId) === note.id ? 'bg-obsidian-accent/30 text-white shadow-md border border-obsidian-accent/50 box-border' : 'text-gray-400 hover:bg-white/10 hover:text-gray-200 border border-transparent'}
-                            `}
-                        >
-                            <FileText className="w-3 h-3 mr-2 opacity-70" />
-                            <span className="truncate flex-1">{note.title || 'Untitled'}</span>
-                            {note.isBookmarked && <Bookmark className="w-3 h-3 ml-2 text-yellow-500 fill-yellow-500/20" />}
-                            
-                            <button
-                                onClick={(e) => {
-                                    e.stopPropagation();
-                                    if(isReadOnlyOffline) return;
-                                    if(window.confirm('Delete note?')) deleteNote(note.id);
-                                }}
-                                className={`opacity-0 group-hover:opacity-100 p-1 transition-opacity ${isReadOnlyOffline ? 'text-gray-700 cursor-not-allowed' : 'text-gray-500 hover:text-red-400'}`}
-                                title={isReadOnlyOffline ? 'Cannot delete offline' : "Delete Note"}
-                                disabled={!!isReadOnlyOffline}
-                            >
-                                <Trash2 className="w-3 h-3" />
-                            </button>
-                        </div>
+                            noteId={note.id}
+                            title={note.title}
+                            isBookmarked={note.isBookmarked}
+                            isSelected={(activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId) === note.id}
+                            isReadOnlyOffline={!!isReadOnlyOffline}
+                            onSelect={handleSelectSidebarNote}
+                            onDelete={deleteNote}
+                        />
                     ))
                 )}
             </div>
@@ -1016,9 +1140,9 @@ const App: React.FC = () => {
       </div>
 
       {/* --- Main Content --- */}
-      <div className={`flex-1 flex flex-col min-w-0 bg-obsidian-bg/30 backdrop-blur-sm relative ${isMobile && sidebarOpen ? 'hidden' : 'flex'}`}>
+      <div className="flex-1 flex flex-col min-w-0 bg-obsidian-bg/95 relative">
         {/* Top Bar (Mobile / Toggle) */}
-        <div className="h-12 border-b border-obsidian-border/50 flex items-center px-4 justify-between bg-obsidian-sidebar/30 backdrop-blur-md z-10 shadow-sm">
+        <div className="h-12 border-b border-obsidian-border/50 flex items-center px-4 justify-between bg-[#171326]/95 z-10 shadow-sm">
             <div className="flex items-center text-gray-400 text-sm">
                 <button onClick={() => setSidebarOpen(!sidebarOpen)} className="mr-3 hover:text-white">
                     <Menu className="w-4 h-4" />
@@ -1058,7 +1182,7 @@ const App: React.FC = () => {
                         onClick={() => {
                             if (focusedNoteId) {
                               const activeNote = activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote;
-                              updateNote(focusedNoteId, { isBookmarked: !activeNote?.isBookmarked });
+                              updateNote(focusedNoteId, { isBookmarked: !activeNote?.isBookmarked }, { immediate: true });
                             }
                         }}
                         className={`p-2 rounded hover:bg-white/10 transition-colors ${(activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote)?.isBookmarked ? 'text-yellow-500' : 'hover:text-white'}`}
@@ -1081,33 +1205,28 @@ const App: React.FC = () => {
         <div className={`flex-1 overflow-hidden flex relative ${isMobile && aiPaneOpen ? 'flex-col' : 'flex-row'}`}>
           <div className="flex-1 overflow-hidden flex flex-col relative">
             {viewMode === ViewMode.GRAPH ? (
-                <GraphView 
-                    notes={notes} 
-                    onNodeClick={(id) => {
-                        if (activePane === 'secondary' && secondaryNoteId) {
-                          setSecondaryNoteId(id);
-                        } else {
-                          setCurrentNoteId(id);
-                        }
-                        setViewMode(ViewMode.EDITOR);
-                    }} 
-                />
+                <Suspense fallback={<div className="flex items-center justify-center h-full"><Loader2 className="w-6 h-6 animate-spin text-obsidian-accent" /></div>}>
+                  <GraphView 
+                      notes={notes} 
+                      onNodeClick={handleGraphNodeClick} 
+                  />
+                </Suspense>
             ) : currentNote ? (
                 <>
                   {secondaryNoteId && secondaryNote ? (
                     <div className="flex h-full w-full flex-col">
                       {/* Mobile Tabs */}
                       {isMobile && (
-                        <div className="flex border-b border-obsidian-border/50 bg-obsidian-sidebar/80">
+                        <div className="flex border-b border-obsidian-border/50 bg-[#171326]">
                           <button
-                            className={`flex-1 py-3 text-sm font-semibold flex items-center justify-center gap-2 transition-all ${activeMobileTab === 'primary' ? 'text-obsidian-accent border-b-2 border-obsidian-accent bg-obsidian-accent/10' : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'}`}
+                            className={`flex-1 py-3 text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${activeMobileTab === 'primary' ? 'text-obsidian-accent border-b-2 border-obsidian-accent bg-obsidian-accent/10' : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'}`}
                             onClick={() => setActiveMobileTab('primary')}
                           >
                             <span className="truncate max-w-[120px]">{currentNote.title || 'Untitled'}</span>
                             {activeMobileTab === 'primary' && <X className="w-3 h-3 hover:text-red-400" onClick={(e) => { e.stopPropagation(); handleClosePane('primary'); }} />}
                           </button>
                           <button
-                            className={`flex-1 py-3 text-sm font-semibold flex items-center justify-center gap-2 transition-all ${activeMobileTab === 'secondary' ? 'text-obsidian-accent border-b-2 border-obsidian-accent bg-obsidian-accent/10' : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'}`}
+                            className={`flex-1 py-3 text-sm font-semibold flex items-center justify-center gap-2 transition-colors ${activeMobileTab === 'secondary' ? 'text-obsidian-accent border-b-2 border-obsidian-accent bg-obsidian-accent/10' : 'text-gray-400 hover:text-gray-200 hover:bg-white/5'}`}
                             onClick={() => setActiveMobileTab('secondary')}
                           >
                             <span className="truncate max-w-[120px]">{secondaryNote.title || 'Untitled'}</span>
@@ -1122,21 +1241,22 @@ const App: React.FC = () => {
                           <div className="flex-1 h-full relative" onClick={() => setActivePane('primary')}>
                             <MarkdownEditor
                               key={`primary-${currentNote.id}`}
+                              noteId={currentNote.id}
                               title={currentNote.title}
                               content={currentNote.content}
-                              onChangeTitle={(title) => updateNote(currentNote.id, { title })}
-                              onChangeContent={(content) => updateNote(currentNote.id, { content })}
+                              onChangeTitle={handlePrimaryTitleChange}
+                              onChangeContent={handlePrimaryContentChange}
                               readOnly={!!isReadOnlyOffline}
-                              notes={notes}
+                              noteTitles={noteTitles}
+                              onOpenNoteByTitle={handleOpenNoteByTitle}
                               onSplit={isMobile ? undefined : handleSplit}
-                              onClosePane={() => handleClosePane('primary')}
+                              onClosePane={handleClosePrimaryPane}
                               showCloseButton={!isMobile}
                               isFocused={!isMobile && activePane === 'primary'}
                               aiPaneOpen={aiPaneOpen}
-                              onToggleAIPane={user ? () => setAiPaneOpen(!aiPaneOpen) : undefined}
+                              onToggleAIPane={user ? handleToggleAIPane : undefined}
                               disableAIToggle={!!(activePane === 'secondary' && secondaryNoteId) || splitModalOpen}
-                              keybindSplitBlock={user?.keybindSplitBlock}
-                              keybindNewLine={user?.keybindNewLine}
+                              saveStatus={saveStatus}
                             />
                           </div>
                         )}
@@ -1144,21 +1264,22 @@ const App: React.FC = () => {
                           <div className="flex-1 h-full relative" onClick={() => setActivePane('secondary')}>
                             <MarkdownEditor
                               key={`secondary-${secondaryNote.id}`}
+                              noteId={secondaryNote.id}
                               title={secondaryNote.title}
                               content={secondaryNote.content}
-                              onChangeTitle={(title) => updateNote(secondaryNote.id, { title })}
-                              onChangeContent={(content) => updateNote(secondaryNote.id, { content })}
+                              onChangeTitle={handleSecondaryTitleChange}
+                              onChangeContent={handleSecondaryContentChange}
                               readOnly={!!isReadOnlyOffline}
-                              notes={notes}
+                              noteTitles={noteTitles}
+                              onOpenNoteByTitle={handleOpenNoteByTitle}
                               onSplit={undefined}
-                              onClosePane={() => handleClosePane('secondary')}
+                              onClosePane={handleCloseSecondaryPane}
                               showCloseButton={!isMobile}
                               isFocused={!isMobile && activePane === 'secondary'}
                               aiPaneOpen={aiPaneOpen}
-                              onToggleAIPane={user ? () => setAiPaneOpen(!aiPaneOpen) : undefined}
+                              onToggleAIPane={user ? handleToggleAIPane : undefined}
                               disableAIToggle={true}
-                              keybindSplitBlock={user?.keybindSplitBlock}
-                              keybindNewLine={user?.keybindNewLine}
+                              saveStatus={saveStatus}
                             />
                           </div>
                         )}
@@ -1166,21 +1287,22 @@ const App: React.FC = () => {
                     </div>
                   ) : (
                     <MarkdownEditor
-                        key={currentNote.id} // Re-mount on note change to reset scroll
+                        key={currentNote.id}
+                        noteId={currentNote.id}
                         title={currentNote.title}
                         content={currentNote.content}
-                        onChangeTitle={(title) => updateNote(currentNote.id, { title })}
-                        onChangeContent={(content) => updateNote(currentNote.id, { content })}
+                        onChangeTitle={handlePrimaryTitleChange}
+                        onChangeContent={handlePrimaryContentChange}
                         readOnly={!!isReadOnlyOffline}
-                        notes={notes}
+                        noteTitles={noteTitles}
+                        onOpenNoteByTitle={handleOpenNoteByTitle}
                         onSplit={handleSplit}
                         showCloseButton={false}
                         isFocused={false}
                         aiPaneOpen={aiPaneOpen}
-                        onToggleAIPane={user ? () => setAiPaneOpen(!aiPaneOpen) : undefined}
+                        onToggleAIPane={user ? handleToggleAIPane : undefined}
                         disableAIToggle={splitModalOpen}
-                        keybindSplitBlock={user?.keybindSplitBlock}
-                        keybindNewLine={user?.keybindNewLine}
+                        saveStatus={saveStatus}
                     />
                   )}
                 </>
@@ -1192,11 +1314,11 @@ const App: React.FC = () => {
                         <button 
                             onClick={() => !isReadOnlyOffline && createNote()} 
                             disabled={!!isReadOnlyOffline}
-                            className={`px-5 py-2.5 backdrop-blur-md border border-white/10 rounded-lg shadow-lg transition-all ${isReadOnlyOffline ? 'bg-gray-600 cursor-not-allowed opacity-50' : 'bg-obsidian-accent/80 hover:bg-obsidian-accent text-white hover:scale-105'}`}
+                            className={`px-5 py-2.5 border border-white/10 rounded-lg shadow-lg transition-colors ${isReadOnlyOffline ? 'bg-gray-600 cursor-not-allowed opacity-50' : 'bg-obsidian-accent/90 hover:bg-obsidian-accent text-white'}`}
                         >
                             Create Note
                         </button>
-                        <button onClick={() => setViewMode(ViewMode.GRAPH)} className="px-5 py-2.5 bg-obsidian-sidebar/60 border border-obsidian-border/50 rounded-lg shadow-lg hover:bg-obsidian-sidebar/80 transition-all hover:scale-105">
+                        <button onClick={() => setViewMode(ViewMode.GRAPH)} className="px-5 py-2.5 bg-obsidian-sidebar/80 border border-obsidian-border/50 rounded-lg shadow-lg hover:bg-obsidian-sidebar transition-colors">
                             View Graph
                         </button>
                     </div>
@@ -1205,27 +1327,29 @@ const App: React.FC = () => {
           </div>
           {aiPaneOpen && user && (
             <div className={`${isMobile ? 'h-1/2 w-full border-t border-obsidian-border/50' : 'w-[400px] h-full flex-shrink-0'}`}>
-               <AIPane 
-                  user={user} 
-                  note={activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote} 
-                  onClose={() => setAiPaneOpen(false)} 
-                  onAppendContent={(content) => {
-                     const targetNoteId = activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId;
-                     const targetNote = activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote;
-                     if (targetNoteId && targetNote) {
-                        updateNote(targetNoteId, { content: targetNote.content + '\n\n' + content });
-                     }
-                  }}
-                  onUpdateNote={(title, content) => {
-                     const targetNoteId = activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId;
-                     if (targetNoteId) {
-                        const updates: any = {};
-                        if (title !== null) updates.title = title;
-                        if (content !== null) updates.content = content;
-                        updateNote(targetNoteId, updates);
-                     }
-                  }}
-               />
+               <Suspense fallback={<div className="flex items-center justify-center h-full bg-obsidian-sidebar"><Loader2 className="w-5 h-5 animate-spin text-obsidian-accent" /></div>}>
+                 <AIPane 
+                    user={user} 
+                    note={activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote} 
+                    onClose={() => setAiPaneOpen(false)} 
+                    onAppendContent={(content) => {
+                       const targetNoteId = activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId;
+                       const targetNote = activePane === 'secondary' && secondaryNoteId ? secondaryNote : currentNote;
+                       if (targetNoteId && targetNote) {
+                          updateNote(targetNoteId, { content: targetNote.content + '\n\n' + content }, { immediate: true });
+                       }
+                    }}
+                    onUpdateNote={(title, content) => {
+                       const targetNoteId = activePane === 'secondary' && secondaryNoteId ? secondaryNoteId : currentNoteId;
+                       if (targetNoteId) {
+                          const updates: any = {};
+                          if (title !== null) updates.title = title;
+                          if (content !== null) updates.content = content;
+                          updateNote(targetNoteId, updates, { immediate: true });
+                       }
+                    }}
+                 />
+               </Suspense>
             </div>
           )}
         </div>
@@ -1249,8 +1373,8 @@ const App: React.FC = () => {
 
       {/* Split Note Selection Modal */}
       {splitModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
-          <div className="bg-obsidian-sidebar border border-obsidian-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[80vh]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4">
+          <div className="bg-[#1a152b] border border-obsidian-border rounded-xl shadow-2xl w-full max-w-md flex flex-col max-h-[80vh]">
             <div className="p-4 border-b border-obsidian-border flex justify-between items-center">
               <h3 className="text-lg font-semibold text-gray-200">Select Note to Split</h3>
               <button onClick={() => setSplitModalOpen(false)} className="text-gray-400 hover:text-white">
@@ -1283,52 +1407,58 @@ const App: React.FC = () => {
       )}
 
       {/* Vault Settings Modal */}
-      {user && (
-        <VaultSettingsModal
-          isOpen={vaultSettingsOpen}
-          onClose={() => setVaultSettingsOpen(false)}
-          vault={currentGroup ? { id: currentGroup.id, name: currentGroup.name } : null}
-          userId={user.id}
-          isOwner={currentGroup?.ownerId === user.id}
-          onRename={async (name) => {
-            if (!currentGroup) return;
-            await db.updateGroup(currentGroup.id, { name });
-            setGroups(prev => prev.map(g => g.id === currentGroup.id ? { ...g, name } : g));
-          }}
-          onExport={handleExportVault}
-          onImportClick={() => importFileRef.current?.click()}
-          isImporting={isImporting}
-          sharing={currentGroup?.joinCode ? { joinCode: currentGroup.joinCode, joinEnabled: currentGroup.joinEnabled !== false } : null}
-          onUpdateSharing={async (change) => {
-            if (!currentGroup) return;
-            const res = await db.updateSharing(currentGroup.id, change);
-            setGroups(prev => prev.map(g => g.id === currentGroup.id ? { ...g, joinCode: res.joinCode, joinEnabled: res.joinEnabled } : g));
-          }}
-        />
+      {user && vaultSettingsOpen && (
+        <Suspense fallback={null}>
+          <VaultSettingsModal
+            isOpen={vaultSettingsOpen}
+            onClose={() => setVaultSettingsOpen(false)}
+            vault={currentGroup ? { id: currentGroup.id, name: currentGroup.name } : null}
+            userId={user.id}
+            isOwner={currentGroup?.ownerId === user.id}
+            onRename={async (name) => {
+              if (!currentGroup) return;
+              await db.updateGroup(currentGroup.id, { name });
+              setGroups(prev => prev.map(g => g.id === currentGroup.id ? { ...g, name } : g));
+            }}
+            onExport={handleExportVault}
+            onImportClick={() => importFileRef.current?.click()}
+            isImporting={isImporting}
+            sharing={currentGroup?.joinCode ? { joinCode: currentGroup.joinCode, joinEnabled: currentGroup.joinEnabled !== false } : null}
+            onUpdateSharing={async (change) => {
+              if (!currentGroup) return;
+              const res = await db.updateSharing(currentGroup.id, change);
+              setGroups(prev => prev.map(g => g.id === currentGroup.id ? { ...g, joinCode: res.joinCode, joinEnabled: res.joinEnabled } : g));
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Account Settings Modal */}
-      {user && (
-        <AccountSettingsModal
-          isOpen={settingsModalOpen}
-          onClose={() => setSettingsModalOpen(false)}
-          user={user}
-          onUserUpdate={(updated) => setUser(updated)}
-        />
+      {user && settingsModalOpen && (
+        <Suspense fallback={null}>
+          <AccountSettingsModal
+            isOpen={settingsModalOpen}
+            onClose={() => setSettingsModalOpen(false)}
+            user={user}
+            onUserUpdate={(updated) => setUser(updated)}
+          />
+        </Suspense>
       )}
 
       {/* Admin Panel Modal */}
-      {user?.isAdmin && (
-        <AdminPanelModal
-          isOpen={adminModalOpen}
-          onClose={() => setAdminModalOpen(false)}
-        />
+      {user?.isAdmin && adminModalOpen && (
+        <Suspense fallback={null}>
+          <AdminPanelModal
+            isOpen={adminModalOpen}
+            onClose={() => setAdminModalOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* Swipe-right hint pill — visible on mobile when sidebar is closed */}
       {isMobile && !sidebarOpen && (
         <div
-          className="fixed left-0 top-1/2 -translate-y-1/2 w-1 h-14 rounded-r-full z-30 pointer-events-none animate-pulse"
+          className="fixed left-0 top-1/2 -translate-y-1/2 w-1 h-14 rounded-r-full z-30 pointer-events-none"
           style={{ background: 'var(--color-obsidian-accent, #7c6af7)', opacity: 0.45 }}
           aria-hidden="true"
         />
